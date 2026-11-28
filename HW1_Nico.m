@@ -2,12 +2,17 @@
 % AA 2026/2027
 
 
-clc; clear all; clear;
+clc; close all; clear;
 
 
-%% 2.1 Ambiguity Function
 
-% Parameters definition
+%% Delayed Chirp generation
+% In this Section the chirp waveform is generated both analytically and by fractional-delay interpolation
+% As interpolator the spline function, which implements a third order spline interpolation, in used
+% 
+% Since in this Homework the size of n vector is set from 0 up to N-1, and
+% since the frequency shift is on the order of N/2, for the second waveform
+% the center is replaced in order to avoid errors in the interpolation
 
 % N.B. Here w isn't used, since its parameters aren't discussed
 a = 1;
@@ -29,7 +34,7 @@ phi = 2*pi*rand(1);
 
 
 
-delta_tau = tau - N/2; % Scostamento rispetto al centro N/2
+delta_tau = tau -N/2; % Scostamento rispetto al centro N/2
 %in questa soluzione il segnale x_2 è stato centrato in N/2, in modo che,
 %dal momento che è necessario usare la spline per valori di tau molto
 %elevati, permettendo di ottenere un'interpolazione appropriata e
@@ -37,8 +42,8 @@ delta_tau = tau - N/2; % Scostamento rispetto al centro N/2
 
 
 fig_an  = figure('Name', 'Chirp Analitico');
-fig_sp  = figure('Name', 'Chirp Interpolato (Spline)');
-fig_err = figure('Name', 'Errore (Analitico - Spline)');
+fig_sp  = figure('Name', 'Chirp Interpolato');
+fig_err = figure('Name', 'Errore');
 
 for i = 1:length(gamma)
     g = gamma(i);
@@ -49,7 +54,7 @@ for i = 1:length(gamma)
 
     % 2. Chirp di riferimento centrato in N/2
     v_2 = exp(-((n - N/2).^2) / (2 * Tg^2));
-    x_2 = a * v_2 .* cos((omega_0 + D_omega)*(n - N/2) + g*(n - N/2).^2 + phi);
+    x_2 = a * v_2 .* cos((omega_0 + D_omega)*(n - N/2) + g*(n-N/2).^2 + phi);
 
     % 3. Interpolazione spline
     x_interpolated = spline(n, x_2, n - delta_tau);
@@ -84,3 +89,89 @@ for i = 1:length(gamma)
     title(sprintf('Errore (x_1 - x_{spline}) per \\gamma = %.5f | Max = %.2e', g, max_err));
     if i == length(gamma), xlabel('n'); end
 end
+
+
+%% 2.1 Ambiguity Function
+
+%2.1.a
+
+
+% 1. Valore medio di tau e D_omega (secondo me inutili)
+%tau_avg     = N/2;   % Ritardo vero dell'eco
+%D_omega_avg = 0;     % Shift Doppler vero dell'eco
+
+N = 256;
+n = [0:N-1].';
+N_tau = N;
+N_D_omega = N;
+
+% 2. Griglie di ricerca per l'Ambiguity Function
+tau_grid     = linspace(0 , N, N_tau).';      % Vettore riga (asse X)
+D_omega_grid = linspace(-pi/2, pi/2, N_D_omega).';         % Vettore colonna (asse Y)
+
+
+fig_anal = figure('Name', 'Analytic Ambiguity Function', 'Position', [100, 100, 1200, 350]);
+
+for i = 1:length(gamma)
+    for k = length(tau_grid)
+        for j = length(D_omega_grid)
+    g = gamma(i);
+
+    % Segnale ricevuto x_1 (fisso, 1 x N)
+    v_1 = exp(-((n - tau).^2) / (2 * Tg^2));
+    x_1 = a * v_1 .* cos((omega_0 + D_omega)*(n - tau) + g*(n - tau).^2 + phi);
+
+    v_2 = exp(-((n - N/2).^2) / (2 * Tg^2));
+    x_2 = a * v_2 .* cos((omega_0 + D_omega)*(n - tau) + g*(n - tau).^2 + phi);
+
+    % Preallocazione della matrice 2D: righe = D_omega, colonne = tau
+    Ambiguity_mod_anal = zeros(length(tau_grid), length(D_omega_grid));
+    Ambiguity_mod_inter = zeros(length(tau_grid), length(D_omega_grid));
+
+    % Calcolo dell'Ambiguity Function su tutta la griglia (tau, D_omega)
+        %Altro modo di esprimere la fase, forse è più carino, nel caso
+        %scrivo tutti i segnali in questo modo. Oppure cambio questo
+        u = n - tau_grid;                           % (1 x N)
+        v = exp(-((n - tau_grid).^2) / (2 * Tg^2));                 % (1 x N)
+
+        % Fase per tutte le D_omega contemporaneamente: matrice (M_w x N)
+        phase = (omega_0 + D_omega_grid).' * u + g * (u.^2);
+
+        % Template in fase e quadratura: matrici (M_w x N)
+        chirp_temp_1 = v(k) .* cos(phase);
+        chirp_temp_2 = v(k) .* sin(phase);
+
+        % Correlazione lungo n tramite prodotto matriciale: vettori (M_w x 1)
+        psi_anal_1 = chirp_temp_1(k) * x_1.';
+        psi_anal_2 = chirp_temp_2(k) * x_1.';
+
+        psi_inter_1 = chirp_temp_1(k) * x_2.';
+        psi_inter_2 = chirp_temp_2(k) * x_2.';
+
+        % Modulo dell'Ambiguity Function (oppure senza sqrt per il modulo quadro)
+        Ambiguity_mod_anal = abs(psi_anal_1.^2 + psi_anal_2.^2);
+        Ambiguity_mod_inter = abs(psi_inter_1.^2 + psi_inter_2.^2);
+
+    % Plot 2D affiancato per ogni valore di gamma
+    figure(fig_anal);
+    subplot(length(gamma), 1, i);
+    imagesc(tau_grid, D_omega_grid, Ambiguity_mod_anal);
+    set(gca, 'YDir', 'normal');
+    colormap('jet');
+    colorbar;
+
+    xlabel('\tau');
+    ylabel('\Delta\omega [rad/campione]');
+    title(sprintf('\\gamma = %.5f', g));
+    if i == length(gamma), xlabel('\tau'); end
+
+end
+end
+end
+
+
+
+
+
+%%
+
