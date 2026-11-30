@@ -1,0 +1,88 @@
+% es 1_2
+% Initialize variables for the exercise
+% Esercizio 1.2 - Effetto del filtro ideale troncato
+clearvars; clc; close all;
+
+sigma_s2 = 1;                             % Potenza target del segnale s[n]
+B_vec    = [pi/8, pi/2, 0.9*pi];          % Bande richieste (rad/campione)
+B_labels = {'\pi/8', '\pi/2', '0.9\pi'};  % Etichette per grafici
+K_partA  = [5, 10, 20, 50];               % Valori di K per il punto (a)
+
+%% PUNTO 1.2(a): Stima PSD via periodogramma a blocchi (Sez. 14.1.6) vs Ideale
+N    = 1024;    % Campioni per singolo blocco
+M    = 200;     % Numero di blocchi disgiunti (riduzione varianza 1/M)
+Nfft = 2048;    % Punti FFT
+w    = (-Nfft/2 : Nfft/2 - 1).' * (2*pi / Nfft); % Asse frequenze [-pi, pi)
+
+for iB = 1:length(B_vec)
+    B = B_vec(iB);
+    sigma_u = sqrt((pi / B) * sigma_s2);  % Dev. std ingresso per avere potenza sigma_s2 in uscita
+    S_ideal = (abs(w) <= B) * (pi / B) * sigma_s2;
+
+    figure('Name', ['PSD - B = ' B_labels{iB}]);
+    for iK = 1:length(K_partA)
+        K = K_partA(iK);
+
+        % 1. Risposta impulsiva troncata h_B[k] per |k| <= K
+        k = -K:K;
+        h = sin(B * k) ./ (pi * k);
+        h(k == 0) = B / pi;
+
+        % 2. Generazione di un'unica realizzazione lunga M*N (scartando il transitorio 2K)
+        u = sigma_u * randn(M*N + 2*K, 1);
+        s = filter(h, 1, u);
+        s = s(2*K + 1 : end);
+
+        % 3. Periodogramma mediato su M blocchi disgiunti
+        S_blocks = reshape(s, N, M);
+        S_hat = fftshift(mean(abs(fft(S_blocks, Nfft, 1)).^2, 2) / N);
+
+        % 4. Confronto in dB
+        subplot(2, 2, iK);
+        plot(w/pi, 10*log10(max(S_hat, 1e-6)), 'b', 'LineWidth', 1); hold on;
+        plot(w/pi, 10*log10(max(S_ideal, 1e-6)), 'r--', 'LineWidth', 1.2);
+        grid on; ylim([-50, 15]); xlim([-1, 1]);
+        xlabel('\omega / \pi'); ylabel('PSD [dB]');
+        title(sprintf('B = %s, K = %d', B_labels{iB}, K));
+        if iK == 1, legend('Periodogramma (M blocchi)', 'Ideale', 'Location', 'south'); end
+    end
+end
+
+%% PUNTO 1.2(b): Metrica di errore spettrale (Out-of-Band / In-Band Power) vs K
+K_vec  = unique(round(logspace(0, 4, 100))); % K da 1 a 10000 in scala logaritmica
+OOB_dB = zeros(length(B_vec), length(K_vec));
+
+figure('Name', 'Errore spettrale vs K'); hold on; grid on;
+for iB = 1:length(B_vec)
+    B = B_vec(iB);
+
+    for iK = 1:length(K_vec)
+        K = K_vec(iK);
+        k = -K:K;
+        h = sin(B * k) ./ (pi * k);
+        h(k == 0) = B / pi;
+
+        % Risposta in frequenza |H_K(e^{j\omega})|^2 su griglia fitta
+        Nfft_b = max(4096, 2^nextpow2(8 * (2*K + 1)));
+        H2     = abs(fftshift(fft(h, Nfft_b))).^2;
+        w_b    = (-Nfft_b/2 : Nfft_b/2 - 1) * (2*pi / Nfft_b);
+
+        in_band = abs(w_b) <= B;
+        OOB_dB(iB, iK) = 10 * log10(sum(H2(~in_band)) / sum(H2(in_band)));
+    end
+
+    semilogx(K_vec, OOB_dB(iB, :), 'LineWidth', 1.5, 'DisplayName', ['B = ' B_labels{iB}]);
+
+    % Ricerca del K minimo sotto -40 dB
+    idx = find(OOB_dB(iB, :) <= -40, 1, 'first');
+    if ~isempty(idx)
+        fprintf('B = %-5s -> K_min per OOB <= -40 dB: ~%d\n', B_labels{iB}, K_vec(idx));
+    end
+end
+set(gca, 'XScale', 'log'); %Questo per ottenere la scala logaritmica
+
+yline(-40, 'k--', '-40 dB', 'LineWidth', 1.2, 'HandleVisibility', 'off');
+xlabel('K (semi-lunghezza filtro)'); ylabel('Out-of-Band / In-Band Power [dB]');
+title('Potenza dispersa fuori banda vs K');
+legend('Location','southwest');
+
