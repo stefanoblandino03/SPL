@@ -98,22 +98,22 @@ end
 % N.B Ho tenuto un range di Dw molto alto per far vedere che oltre il range
 % di +-pi/2 i ci sono dei nuovi valori di Ambiguità.
 %
-% Non è possibile cam biare i valori di D_omega e tau per costruzione della
-% matrice
-%
-%Al momento 
+% N_tau e N_D_omega devono essere uguali per avere la marice
+
+% Ho calcolato i dB come 20*log(...) perché sono ampiezze e non potenze
 
 
 N = 256;
 n = [0:N-1].';
-N_tau = N;
-N_D_omega = N;
+N_tau = 2*N;
+N_D_omega = 2*N;
 
 % 2. Griglie di ricerca per l'Ambiguity Function
 tau_grid     = linspace(0 , N, N_tau).';           
 D_omega_grid = linspace(-pi, pi, N_D_omega).';     
 
 fig_anal = figure('Name', 'Analytic Ambiguity Function', 'Position', [100, 100, 1200, 350]);
+fig_inter = figure ('Name', 'Interpolated Ambiguity Function', 'Position', [100, 100, 1200, 350]);
 
 % Preallocazione della matrice 2D: colonne = D_omega, righe = tau
 Ambiguity_mod_anal = zeros(length(tau_grid), length(D_omega_grid));
@@ -127,11 +127,12 @@ for i = 1:length(gamma)
     x_1 = a * v_1 .* cos((omega_0 + D_omega)*(n - tau) + g*(n - tau).^2 + phi);
 
     v_2 = exp(-((n - N/2).^2) / (2 * Tg^2));
-    x_2 = a * v_2 .* cos((omega_0 + D_omega)*(n - tau) + g*(n - tau).^2 + phi);
-
+    x_2 = a * v_2 .* cos((omega_0 + D_omega)*(n - N/2) + g*(n-N/2).^2 + phi);
+    x_interpolated = spline(n, x_2, n - delta_tau);
 
     for k = 1:length(tau_grid)
         % Fase per tutte le D_omega contemporaneamente: matrice (M_w x N)
+        u = n - tau_grid(k);
         v = exp(-((n - tau_grid(k)).^2) / (2 * Tg^2));
         phase = (omega_0 + D_omega_grid) * (n - tau_grid(k)).' + g * (((n - tau_grid(k)).^2).');
 
@@ -144,8 +145,8 @@ for i = 1:length(gamma)
         psi_anal_I = chirp_temp_I * x_1;
         psi_anal_Q = chirp_temp_Q * x_1;
 
-        psi_inter_I = chirp_temp_I * x_2;
-        psi_inter_Q = chirp_temp_Q * x_2;
+        psi_inter_I = chirp_temp_I * x_interpolated;
+        psi_inter_Q = chirp_temp_Q * x_interpolated;
 
         % Modulo dell'Ambiguity Function (oppure senza sqrt per il modulo quadro)
         Ambiguity_mod_anal(:,k) = sqrt(psi_anal_I.^2 + psi_anal_Q.^2);
@@ -154,23 +155,27 @@ for i = 1:length(gamma)
     end
 
     massimo = max(Ambiguity_mod_anal(:));
-    A_anal_dB  = 20*log10(Ambiguity_mod_anal  / massimo);
-    A_inter_dB = 20*log10(Ambiguity_mod_inter / massimo);
+    A_anal_dB  = 20*log10(Ambiguity_mod_anal  / massimo + eps);
+    A_inter_dB = 20*log10(Ambiguity_mod_inter / massimo + eps);
+
 
 
 figure(fig_anal);
 
-subplot(2, length(gamma), i);                      % riga 1: analitico
+subplot(1, length(gamma), i);                      % riga 1: analitico
 imagesc(tau_grid, D_omega_grid, A_anal_dB);
 set(gca, 'YDir', 'normal'); caxis([-40 0]); colormap('jet'); colorbar;
 xlabel('\tau [campioni]'); ylabel('\Delta\omega [rad/campione]');
 title(sprintf('Analitico, \\gamma = %.5f', g));
+if i == length(gamma); end
 
-subplot(2, length(gamma), length(gamma) + i);      % riga 2: interpolato
+figure (fig_inter);
+subplot(1, length(gamma), i);      % riga 2: interpolato
 imagesc(tau_grid, D_omega_grid, A_inter_dB);
 set(gca, 'YDir', 'normal'); caxis([-40 0]); colormap('jet'); colorbar;
 xlabel('\tau [campioni]'); ylabel('\Delta\omega [rad/campione]');
 title(sprintf('Spline, \\gamma = %.5f', g));
+if i == length(gamma); end
 
 end
 
