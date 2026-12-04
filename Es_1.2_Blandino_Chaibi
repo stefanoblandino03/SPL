@@ -599,3 +599,376 @@ for i = 1:length(gamma)
     P = H * ((H.' * (C_ww \ H)) \ (H.' / C_ww));
     puttana = trace(P*x_1*x_1.');
 end
+
+%% ==================== 2.2b: MLE in due passi (Coarse FFT + Fine 2D) ====================
+clear; close all; clc;
+
+% --- 1. Parametri del segnale e del rumore ---
+N       = 256;
+n       = (0:N-1).';
+Tg      = 32;
+omega_0 = pi/2;
+g       = pi/512;                       % Proviamo sul caso più "stretto" (pi/512)
+a       = 1;
+
+% Parametri veri estratti come da traccia
+tau_true = N/2 + (rand - 0.5) * 4;      % ~ U(N/2 - 2, N/2 + 2)
+dw_true  = (rand - 0.5) * (pi / 32);    % ~ U(-pi/64, pi/64)
+phi_true = 2 * pi * rand;               % ~ U(0, 2*pi)
+
+% Rumore bianco gaussiano (rho = 0) a un SNR di test (es. 10 dB)
+SNR_dB  = 10;
+SNR_lin = 10^(SNR_dB / 10);
+sigma_w = sqrt((a^2 / 2) / SNR_lin);    % Dalla definizione SNR = (a^2/2) / sigma_w^2
+w       = sigma_w * randn(N, 1);
+
+% Segnale ricevuto rumoroso
+u_true = n - tau_true;
+x      = a * exp(-u_true.^2 / (2*Tg^2)) .* cos((omega_0 + dw_true)*u_true + g*u_true.^2 + phi_true) + w;
+
+% --- 2. PASSO 1: COARSE SEARCH (Griglia in tau + FFT con zero-padding in dw) ---
+% Scelta della griglia basata sulle larghezze -3 dB del 2.1b:
+% - passo in tau = 0.5 campioni (molto minore del taglio 5.8 campioni)
+% - N_fft = 1024 -> passo in dw ≈ 0.0061 rad/c (molto minore del taglio 0.0736 rad/c)
+tau_grid = (N/2 - 10 : 0.5 : N/2 + 10).';   % Finestra di ricerca in tau
+N_fft    = 1024;
+dw_fft   = (-N_fft/2 : N_fft/2 - 1).' * (2*pi / N_fft);
+
+% Restringiamo la ricerca in frequenza a una finestra sensata (es. [-pi/16, pi/16])
+idx_dw_valid = find(dw_fft >= -pi/16 & dw_fft <= pi/16);
+dw_grid      = dw_fft(idx_dw_valid);
+
+A_coarse = zeros(length(dw_grid), length(tau_grid));
+
+for k = 1:length(tau_grid)
+    u = n - tau_grid(k);
+    v = exp(-u.^2 / (2*Tg^2));
+
+    % De-chirping: togliamo inviluppo, portante omega_0 e rampa g
+    y_tau = x .* v .* exp(-1j * (omega_0 * u + g * u.^2));
+
+    % FFT con zero-padding a N_fft punti: calcola tutte le dw in un colpo solo!
+    Y_fft = fftshift(fft(y_tau, N_fft));
+
+    A_coarse(:, k) = abs(Y_fft(idx_dw_valid));
+end
+
+% Troviamo il massimo sulla griglia grossolana
+[~, idx_max]    = max(A_coarse(:));
+[r_max, c_max]  = ind2sub(size(A_coarse), idx_max);
+tau_coarse      = tau_grid(c_max);
+dw_coarse       = dw_grid(r_max);
+
+% --- 3. PASSO 2: FINE SEARCH (Massimizzazione locale 2D nel continuo) ---
+% Definiamo la funzione costo da MINIMIZZARE: -|A_x(tau, dw)|^2
+% (usiamo il modulo quadro per evitare la sqrt: il massimo è nello stesso punto)
+cost_fun = @(p) -abs(sum(x .* exp(-(n - p(1)).^2 / (2*Tg^2)) .* ...
+    exp(-1j * ((omega_0 + p(2))*(n - p(1)) + g*(n - p(1)).^2))))^2;
+
+% Ottimizzazione locale 2D (Nelder-Mead) partendo dal punto della coarse search
+opts   = optimset('TolX', 1e-6, 'TolFun', 1e-6);
+p_fine = fminsearch(cost_fun, [tau_coarse, dw_coarse], opts);
+
+tau_hat = p_fine(1);
+dw_hat  = p_fine(2);
+
+% --- 4. Verifica dei risultati ---
+fprintf('=== RISULTATI STIMA MLE (SNR = %d dB, gamma = %.5f) ===\n', SNR_dB, g);
+fprintf('  tau -> Vero: %8.4f | Coarse: %8.4f | Fine (MLE): %8.4f (Err: %+.4f)\n', ...
+    tau_true, tau_coarse, tau_hat, tau_hat - tau_true);
+fprintf('  dw  -> Vero: %8.5f | Coarse: %8.5f | Fine (MLE): %8.5f (Err: %+.5f)\n', ...
+    dw_true, dw_coarse, dw_hat, dw_hat - dw_true);
+
+% ==================== 2.2c: CRB e Simulazione Montecarlo (MSE vs SNR) ====================
+clear; close all; clc;
+
+% --- 1. Parametri fissi ---
+N       = 256;
+n       = (0:N-1).';
+Tg      = 32;
+omega_0 = pi/2;
+gamma   = [0, pi/2048, pi/512];
+a       = 1;
+
+% Griglia di SNR e numero di prove Montecarlo
+SNR_dB_vec = -10 : 3 : 20;
+N_snr      = length(SNR_dB_vec);
+N_mc       = 300;          
+
+% Griglia per il Coarse Search (uguale al 2.2b)
+tau_grid     = (N/2 - 10 : 0.5 : N/2 + 10);   % Vettore riga (1 x N_tau)
+N_fft        = 1024;
+dw_fft       = (-N_fft/2 : N_fft/2 - 1).' * (2*pi / N_fft);
+idx_dw_valid = find(dw_fft >= -pi/16 & dw_fft <= pi/16);
+dw_grid      = dw_fft(idx_dw_valid);
+
+% Opzioni per fminsearch
+opts = optimset('TolX', 1e-5, 'TolFun', 1e-5, 'Display', 'off');
+
+% Matrici per salvare i risultati: (righe = gamma, colonne = SNR)
+MSE_tau      = zeros(length(gamma), N_snr);
+MSE_dw       = zeros(length(gamma), N_snr);
+CRB_tau      = zeros(length(gamma), N_snr);
+CRB_dw       = zeros(length(gamma), N_snr);
+CRB_tau_noto = zeros(length(gamma), N_snr);   % CRB di tau se dw fosse noto (per confronto)
+
+% --- 2. Ciclo principale sui 3 valori di gamma ---
+for ig = 1:length(gamma)
+    g = gamma(ig);
+    fprintf('Simulazione in corso per gamma = %.5f (%d/%d)...\n', g, ig, length(gamma));
+    
+    % Precalcoliamo i template di de-chirping per tutta la griglia di tau (matrice N x N_tau)
+    % Così dentro il Montecarlo facciamo una sola FFT matriciale (velocissimo!)
+    U_grid   = n - tau_grid;
+    V_dechirp = exp(-U_grid.^2 / (2*Tg^2)) .* exp(-1j * (omega_0 * U_grid + g * U_grid.^2));
+    
+    % Calcoliamo la FIM "unitaria" (cioè senza il fattore 1/sigma_w^2) in un punto medio
+    % Nota: il CRB è praticamente indipendente da tau, dw, phi finché il segnale è centrato
+    u0   = n - N/2;
+    v0   = exp(-u0.^2 / (2*Tg^2));
+    psi0 = omega_0 * u0 + g * u0.^2;
+    
+    % Derivate parziali del segnale pulito rispetto a [tau, dw, a, phi]
+    ds_dtau = a * v0 .* ((u0 / Tg^2) .* cos(psi0) + (omega_0 + 2*g*u0) .* sin(psi0));
+    ds_ddw  = -a * u0 .* v0 .* sin(psi0);
+    ds_da   = v0 .* cos(psi0);
+    ds_dphi = -a * v0 .* sin(psi0);
+    
+    J = [ds_dtau, ds_ddw, ds_da, ds_dphi];   % Jacobiano (N x 4)
+    FIM_unit = J.' * J;                      % FIM normalizzata (4 x 4)
+    
+    % Inversione per ottenere i CRB base (da moltiplicare poi per sigma_w^2)
+    inv_FIM_joint = inv(FIM_unit);
+    
+    % Per il caso "dw noto" togliamo la seconda riga e colonna (indice 2 = dw)
+    FIM_dw_noto   = FIM_unit([1 3 4], [1 3 4]);
+    inv_FIM_noto  = inv(FIM_dw_noto);
+    
+    % --- 3. Ciclo sugli SNR ---
+    for is = 1:N_snr
+        SNR_lin = 10^(SNR_dB_vec(is) / 10);
+        sigma_w = sqrt((a^2 / 2) / SNR_lin);
+        
+        % CRB esatti per questo SNR
+        CRB_tau(ig, is)      = (sigma_w^2) * inv_FIM_joint(1, 1);
+        CRB_dw(ig, is)       = (sigma_w^2) * inv_FIM_joint(2, 2);
+        CRB_tau_noto(ig, is) = (sigma_w^2) * inv_FIM_noto(1, 1);
+        
+        err_tau_sq = zeros(N_mc, 1);
+        err_dw_sq  = zeros(N_mc, 1);
+        
+        % --- 4. Ciclo Montecarlo ---
+        for mc = 1:N_mc
+            % Estrazione parametri veri
+            tau_true = N/2 + (rand - 0.5) * 4;
+            dw_true  = (rand - 0.5) * (pi / 32);
+            phi_true = 2 * pi * rand;
+            
+            % Segnale ricevuto rumoroso
+            u_true = n - tau_true;
+            x = a * exp(-u_true.^2 / (2*Tg^2)) .* ...
+                cos((omega_0 + dw_true)*u_true + g*u_true.^2 + phi_true) + ...
+                sigma_w * randn(N, 1);
+            
+            % PASSO 1: Coarse search vettorizzato (FFT lungo le colonne)
+            Y_fft    = fftshift(fft(x .* V_dechirp, N_fft, 1), 1);
+            A_coarse = abs(Y_fft(idx_dw_valid, :));
+            
+            [~, idx_max]   = max(A_coarse(:));
+            [r_max, c_max] = ind2sub(size(A_coarse), idx_max);
+            p_init         = [tau_grid(c_max), dw_grid(r_max)];
+            
+            % PASSO 2: Fine search 2D
+            cost_fun = @(p) -abs(sum(x .* exp(-(n - p(1)).^2 / (2*Tg^2)) .* ...
+                             exp(-1j * ((omega_0 + p(2))*(n - p(1)) + g*(n - p(1)).^2))))^2;
+            p_fine = fminsearch(cost_fun, p_init, opts);
+            
+            % Salvataggio errori quadratici
+            err_tau_sq(mc) = (p_fine(1) - tau_true)^2;
+            err_dw_sq(mc)  = (p_fine(2) - dw_true)^2;
+        end
+        
+        MSE_tau(ig, is) = mean(err_tau_sq);
+        MSE_dw(ig, is)  = mean(err_dw_sq);
+    end
+end
+
+% --- 5. Grafici finali: MSE vs CRB ---
+colori = {'b', 'r', 'k'};
+nomi_g = {'\gamma = 0', '\gamma = \pi/2048', '\gamma = \pi/512'};
+
+figure('Name', '2.2c - MSE vs CRB (Effetto Accoppiamento e Soglia)', 'Position', [100, 100, 1200, 480]);
+
+% Subplot 1: Ritardo tau
+subplot(1, 2, 1);
+for ig = 1:length(gamma)
+    semilogy(SNR_dB_vec, MSE_tau(ig, :), [colori{ig}, 'o-'], 'LineWidth', 1.5, ...
+             'DisplayName', ['MSE ', nomi_g{ig}]); hold on;
+    semilogy(SNR_dB_vec, CRB_tau(ig, :), [colori{ig}, '--'], 'LineWidth', 1.2, ...
+             'DisplayName', ['CRB congiunto ', nomi_g{ig}]);
+end
+% Aggiungiamo il CRB di tau con dw noto per il caso gamma massimo (per far vedere il divario!)
+semilogy(SNR_dB_vec, CRB_tau_noto(3, :), 'g:', 'LineWidth', 2, ...
+         'DisplayName', 'CRB \tau (\Delta\omega noto, \gamma=\pi/512)');
+grid on; xlabel('SNR [dB]'); ylabel('MSE / CRB(\tau) [campioni^2]');
+title('Stima del Ritardo \tau'); legend('Location', 'southwest');
+
+% Subplot 2: Doppler D_omega
+subplot(1, 2, 2);
+for ig = 1:length(gamma)
+    semilogy(SNR_dB_vec, MSE_dw(ig, :), [colori{ig}, 'o-'], 'LineWidth', 1.5, ...
+             'DisplayName', ['MSE ', nomi_g{ig}]); hold on;
+    semilogy(SNR_dB_vec, CRB_dw(ig, :), [colori{ig}, '--'], 'LineWidth', 1.2, ...
+             'DisplayName', ['CRB congiunto ', nomi_g{ig}]);
+end
+grid on; xlabel('SNR [dB]'); ylabel('MSE / CRB(\Delta\omega) [rad^2/campione^2]');
+title('Stima del Doppler \Delta\omega'); legend('Location', 'southwest');
+
+%% ==================== 2.2d: Effetto di Tg a parità di banda spazzata ====================
+clear; close all; clc;
+
+% --- 1. Parametri fissi e coppie (Tg, gamma) a B_swept costante ---
+N       = 256;
+n       = (0:N-1).';
+omega_0 = pi/2;
+a       = 1;
+
+B_swept   = pi/2;                         % Banda spazzata fissa (come gamma=pi/512, Tg=32)
+Tg_vec    = [16, 32, 48];                 % Fischio corto, medio, lungo
+gamma_vec = B_swept ./ (8 * Tg_vec);      % Adattiamo gamma per tenere B_swept costante
+
+% Griglia di SNR e numero di prove Montecarlo
+SNR_dB_vec = -12 : 3 : 18;
+N_snr      = length(SNR_dB_vec);
+N_mc       = 100;                         % Alza a 300-500 per i grafici definitivi del report
+
+% Griglia per il Coarse Search
+% N_fft = 2048 garantisce un passo fine anche per Tg = 48 (lobo in dw più stretto)
+tau_grid     = (N/2 - 10 : 0.5 : N/2 + 10);
+N_fft        = 2048;
+dw_fft       = (-N_fft/2 : N_fft/2 - 1).' * (2*pi / N_fft);
+idx_dw_valid = find(dw_fft >= -pi/16 & dw_fft <= pi/16);
+dw_grid      = dw_fft(idx_dw_valid);
+
+opts = optimset('TolX', 1e-5, 'TolFun', 1e-5, 'Display', 'off');
+
+% Matrici risultati: (righe = Tg, colonne = SNR)
+MSE_tau      = zeros(length(Tg_vec), N_snr);
+MSE_dw       = zeros(length(Tg_vec), N_snr);
+CRB_tau      = zeros(length(Tg_vec), N_snr);
+CRB_dw       = zeros(length(Tg_vec), N_snr);
+CRB_tau_noto = zeros(length(Tg_vec), N_snr);
+
+fprintf('=== 2.2d: CONTROLLO ACCOPPIAMENTO (B_swept = %.4f fissa) ===\n', B_swept);
+fprintf('%-6s | %-10s | %-14s | %-15s\n', 'Tg', 'gamma', 'Penalità CRB', 'Corr(tau, dw)');
+fprintf('-----------------------------------------------------------\n');
+
+% --- 2. Ciclo principale sui 3 valori di Tg ---
+for it = 1:length(Tg_vec)
+    Tg = Tg_vec(it);
+    g  = gamma_vec(it);
+    
+    % Template di de-chirping precalcolati per la FFT matriciale
+    U_grid    = n - tau_grid;
+    V_dechirp = exp(-U_grid.^2 / (2*Tg^2)) .* exp(-1j * (omega_0 * U_grid + g * U_grid.^2));
+    
+    % Calcolo FIM unitaria (4x4) in un punto centrale
+    u0   = n - N/2;
+    v0   = exp(-u0.^2 / (2*Tg^2));
+    psi0 = omega_0 * u0 + g * u0.^2;
+    
+    ds_dtau = a * v0 .* ((u0 / Tg^2) .* cos(psi0) + (omega_0 + 2*g*u0) .* sin(psi0));
+    ds_ddw  = -a * u0 .* v0 .* sin(psi0);
+    ds_da   = v0 .* cos(psi0);
+    ds_dphi = -a * v0 .* sin(psi0);
+    
+    J             = [ds_dtau, ds_ddw, ds_da, ds_dphi];
+    FIM_unit      = J.' * J;
+    inv_FIM_joint = inv(FIM_unit);
+    inv_FIM_noto  = inv(FIM_unit([1 3 4], [1 3 4]));
+    
+    % Metriche di accoppiamento indipendenti dall'SNR
+    penalita = inv_FIM_joint(1, 1) / inv_FIM_noto(1, 1);
+    corr_tdw = inv_FIM_joint(1, 2) / sqrt(inv_FIM_joint(1, 1) * inv_FIM_joint(2, 2));
+    fprintf('Tg=%-3d | %-10.5f | %9.1f x    | %+.5f\n', Tg, g, penalita, corr_tdw);
+    
+    % --- 3. Ciclo sugli SNR ---
+    for is = 1:N_snr
+        SNR_lin = 10^(SNR_dB_vec(is) / 10);
+        sigma_w = sqrt((a^2 / 2) / SNR_lin);
+        
+        CRB_tau(it, is)      = (sigma_w^2) * inv_FIM_joint(1, 1);
+        CRB_dw(it, is)       = (sigma_w^2) * inv_FIM_joint(2, 2);
+        CRB_tau_noto(it, is) = (sigma_w^2) * inv_FIM_noto(1, 1);
+        
+        err_tau_sq = zeros(N_mc, 1);
+        err_dw_sq  = zeros(N_mc, 1);
+        
+        % --- 4. Ciclo Montecarlo ---
+        for mc = 1:N_mc
+            tau_true = N/2 + (rand - 0.5) * 4;
+            dw_true  = (rand - 0.5) * (pi / 32);
+            phi_true = 2 * pi * rand;
+            
+            u_true = n - tau_true;
+            x = a * exp(-u_true.^2 / (2*Tg^2)) .* ...
+                cos((omega_0 + dw_true)*u_true + g*u_true.^2 + phi_true) + ...
+                sigma_w * randn(N, 1);
+            
+            % Passo 1: Coarse search vettorizzato
+            Y_fft    = fftshift(fft(x .* V_dechirp, N_fft, 1), 1);
+            A_coarse = abs(Y_fft(idx_dw_valid, :));
+            
+            [~, idx_max]   = max(A_coarse(:));
+            [r_max, c_max] = ind2sub(size(A_coarse), idx_max);
+            p_init         = [tau_grid(c_max), dw_grid(r_max)];
+            
+            % Passo 2: Fine search 2D
+            cost_fun = @(p) -abs(sum(x .* exp(-(n - p(1)).^2 / (2*Tg^2)) .* ...
+                             exp(-1j * ((omega_0 + p(2))*(n - p(1)) + g*(n - p(1)).^2))))^2;
+            p_fine = fminsearch(cost_fun, p_init, opts);
+            
+            err_tau_sq(mc) = (p_fine(1) - tau_true)^2;
+            err_dw_sq(mc)  = (p_fine(2) - dw_true)^2;
+        end
+        
+        MSE_tau(it, is) = mean(err_tau_sq);
+        MSE_dw(it, is)  = mean(err_dw_sq);
+    end
+end
+
+% --- 5. Grafici finali: confronto Tg = 16, 32, 48 a B_swept costante ---
+colori  = {'b', 'k', 'r'};
+nomi_Tg = {'T_g = 16 (\gamma = \pi/256)', ...
+           'T_g = 32 (\gamma = \pi/512)', ...
+           'T_g = 48 (\gamma = \pi/768)'};
+
+figure('Name', '2.2d - Variazione di Tg a parità di B_swept', 'Position', [100, 100, 1250, 480]);
+
+% Subplot 1: Ritardo tau
+subplot(1, 2, 1);
+for it = 1:length(Tg_vec)
+    semilogy(SNR_dB_vec, MSE_tau(it, :), [colori{it}, 'o-'], 'LineWidth', 1.5, ...
+             'DisplayName', ['MSE ', nomi_Tg{it}]); hold on;
+    semilogy(SNR_dB_vec, CRB_tau(it, :), [colori{it}, '--'], 'LineWidth', 1.2, ...
+             'DisplayName', ['CRB ', nomi_Tg{it}]);
+end
+grid on; xlabel('SNR [dB]'); ylabel('MSE / CRB(\tau) [campioni^2]');
+title('Stima del Ritardo \tau (B_{swept} = \pi/2 fissa)');
+legend('Location', 'southwest');
+
+% Subplot 2: Doppler D_omega
+subplot(1, 2, 2);
+for it = 1:length(Tg_vec)
+    semilogy(SNR_dB_vec, MSE_dw(it, :), [colori{it}, 'o-'], 'LineWidth', 1.5, ...
+             'DisplayName', ['MSE ', nomi_Tg{it}]); hold on;
+    semilogy(SNR_dB_vec, CRB_dw(it, :), [colori{it}, '--'], 'LineWidth', 1.2, ...
+             'DisplayName', ['CRB ', nomi_Tg{it}]);
+end
+grid on; xlabel('SNR [dB]'); ylabel('MSE / CRB(\Delta\omega) [rad^2/campione^2]');
+title('Stima del Doppler \Delta\omega (B_{swept} = \pi/2 fissa)');
+legend('Location', 'southwest');
+%
+    P = H * ((H.' * (C_ww \ H)) \ (H.' / C_ww));
+    puttana = trace(P*x_1*x_1.');
+end
