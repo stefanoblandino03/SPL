@@ -105,8 +105,8 @@ end
 N0_ideal = zeros(size(rho_values));
 for ir = 1:length(rho_values)
     rho = rho_values(ir);
-    N0_ideal(ir) = ceil(log(1/epsilon) / (2 * (1 - abs(rho))));
-    fprintf("rho = %.2f -> ideal N0  = %.4f samples\n", rho, N0_ideal(ir));
+    N0_ideal(ir) = ceil(log(1/epsilon) / (4 * (1 - abs(rho))));
+    fprintf("rho = %.2f -> ideal N0  = %.2f samples\n", rho, N0_ideal(ir));
 end
 
 %% 1.2 The effect of the truncated ideal filter
@@ -201,6 +201,7 @@ end
 % logarithmic grid to cover high values of K
 K_grid  = unique(round(logspace(0.7, 4, 120))); % K values from 10^(0.7) to 10^(3.6) in logarithmic way
 
+B_values = [pi/8, pi/2, 0.9*pi].';
 OBR_dB = zeros(length(B_values), length(K_grid)); % Out-of-Band to In-Band Ratio [dB]
 K_min_40dB = zeros(1, length(B_values)); %values of minimum K to get the wanted spectral leakage
 
@@ -379,7 +380,7 @@ K = K_chosen;
 
 % Griglie di ricerca per l'Ambiguity Function
 tau_grid     = linspace(0 , N, N_tau).';           
-D_omega_grid = linspace(-pi/2, pi/2, N_D_omega).';  
+D_omega_grid = linspace(-2*pi, 2*pi, N_D_omega).';  
 
 % Arbitrary values
 rho = 0.5;                                
@@ -401,8 +402,8 @@ for i = 1:length(gamma)
     
     [x_an, x_int] = chirp_generate(tau, n, a, Tg, omega_0, D_omega, g, phi, K, N);
 
-    x_an = x_an + w;
-    x_int = x_int + w;
+    %x_an = x_an + w;
+    %x_int = x_int + w;
 
 
     for k = 1:length(tau_grid)
@@ -477,7 +478,7 @@ g = gamma(2);
 % same noise samples
 w = noise_generate(a, SNR_dB, rho, N);
 
-% the declaration of this value is useful in 2.2.c, in order to reduce
+% the declaration of this value is useful in 2.2.c and 2.2.d, in order to reduce
 % drastically the number of computations (because of the Monte Carlo simulation)
 tau_grid    = (N/2 - 10 : 0.5 : N/2 + 10);
 u  = n - tau_grid;
@@ -509,15 +510,18 @@ for i = 1:length(gamma)
 end
 
 
-%% 2.2c
+%% 2.2.c
 
-rho = 0;
+rho_local = 0;
 SNR_dB_grid = (-10:2:30).';
 
 K = K_chosen;
 
 % Number of Monte-Carlo realizations
 M = 200;   
+
+% Energia dell'inviluppo gaussiano
+Ev = sum(exp(-(n - N/2).^2 / Tg^2));
 
 MSE_tau_an = zeros(length(gamma), length(SNR_dB_grid));
 MSE_D_omega_an = zeros(length(gamma), length(SNR_dB_grid));
@@ -530,8 +534,6 @@ CRB_D_omega_joint  = zeros(length(gamma), length(SNR_dB_grid));
 CRB_tau_single= zeros(length(gamma), length(SNR_dB_grid));
 CRB_D_omega_single = zeros(length(gamma), length(SNR_dB_grid));
 
-% Energia dell'inviluppo gaussiano
-Ev = sum(exp(-(n - N/2).^2 / Tg^2));
 
 for i = 1:length(gamma)
     g = gamma(i);
@@ -560,7 +562,7 @@ for i = 1:length(gamma)
             D_omega_m = -pi/64 + (pi/32) * rand(1);
             phi_m     = 2 * pi * rand(1);
 
-            w_m = noise_generate(a, snr_db, rho, N);
+            w_m = noise_generate(a, snr_db, rho_local, N);
 
             [x_an, x_int] = chirp_generate(tau_m, n, a, Tg, omega_0, D_omega_m, g, phi_m, K, N);
 
@@ -600,7 +602,7 @@ gamma_titles = {'\gamma = 0', '\gamma = \pi/2048', '\gamma = \pi/512'};
 
 fig_22c = figure('Name', '2.2c - MSE vs CRB', 'Position', [80, 80, 1350, 720]);
 t = tiledlayout(2, 3, 'TileSpacing', 'compact', 'Padding', 'compact');
-title(t, sprintf('Stima MLE vs Cramér-Rao Bound (M = %d realizzazioni, \\rho = %.1f)', M, rho), ...
+title(t, sprintf('Stima MLE vs Cramér-Rao Bound (M = %d realizzazioni, \\rho = %.1f)', M, rho_local), ...
       'FontWeight', 'bold');
 
 ax_tau = gobjects(1, length(gamma));
@@ -661,14 +663,258 @@ lgd = legend([p1, p2, p3, p4], 'Orientation', 'horizontal');
 lgd.Layout.Tile = 'south';
 
 
+%% 2.2.d
+
+rho_local = 0;
+SNR_dB_local = 10;
+SNR_lin_local = 10^(SNR_dB_local / 10);
+Tg_grid = [8, 16, 32, 64].';
+K = K_chosen;
+
+% Number of Monte-Carlo realizations
+M = 200;   
+
+MSE_tau_an = zeros(length(gamma), length(Tg_grid));
+MSE_D_omega_an = zeros(length(gamma), length(Tg_grid));
+MSE_tau_int = zeros(length(gamma), length(Tg_grid));
+MSE_D_omega_int = zeros(length(gamma), length(Tg_grid));
+
+% Preallocazione CRB teorici (analitici)
+CRB_tau_joint = zeros(length(gamma), length(Tg_grid));
+CRB_D_omega_joint  = zeros(length(gamma), length(Tg_grid));
+CRB_tau_single= zeros(length(gamma), length(Tg_grid));
+CRB_D_omega_single = zeros(length(gamma), length(Tg_grid));
+
+for i = 1 : length(gamma)
+    g = gamma(i);
+
+    for is = 1 : length(Tg_grid)
+
+        % N adaptation 
+        N_is = N * (Tg_grid(is)/Tg);
+        n_is = [0:N_is-1].';
+        % gamma adaptation
+        g_is = g * (Tg/Tg_grid(is));
+
+        % Now the envelope Energy varies because of Tg and N
+        Ev_is = sum(exp(-(n_is - N_is/2).^2 / Tg_grid(is)^2));
+
+        % the declaration of this value is useful in 2.2.c and 2.2.d, in order to reduce
+        % drastically the number of computations (because of the Monte Carlo simulation)
+        % Note that in this section it is declared after the declaration of
+        % n_j
+        tau_grid    = (N_is/2 - 10 : 0.5 : N_is/2 + 10);
+        u_is  = n_is - tau_grid;
+        exponential = exp(-u_is.^2 / (2*Tg_grid(is)^2) - 1j * (omega_0 * u_is + g_is * u_is.^2));
+        
+        [MSE_tau_an(i, is), MSE_D_omega_an(i, is), MSE_tau_int(i, is), MSE_D_omega_int(i, is)] =  run_mse(M, N_is, n_is, a, SNR_dB_local, rho_local, omega_0, g, K);
+
+        [CRB_tau_single, CRB_D_omega__single, CRB_tau_joint, CRB_D_omega_joint] = run_crb(Tg_grid(is), g, SNR_lin_local, Ev_is); 
+    end
+
+end
+
+
+% Plot 2.2.d: MSE e CRB al variare di Tg (stessa swept band, SNR = 10 dB)
+
+gamma_titles = {'\gamma_0 = 0', '\gamma_0 = \pi/2048', '\gamma_0 = \pi/512'};
+
+fig_22d = figure('Name', '2.2d - MSE & CRB vs Tg (Constant Swept Band)', ...
+    'Position', [80, 80, 1350, 720]);
+t = tiledlayout(2, 3, 'TileSpacing', 'compact', 'Padding', 'compact');
+title(t, sprintf('MSE vs T_g a banda spazzata costante (SNR = %d dB, M = %d, \\rho = %.1f)', ...
+    SNR_dB_local, M, rho_local), 'FontWeight', 'bold');
+
+ax_tau = gobjects(1, length(gamma));
+ax_dw  = gobjects(1, length(gamma));
+
+% --- RIGA 1: MSE(tau) vs Tg ---
+for i = 1:length(gamma)
+    ax_tau(i) = nexttile(i);
+    hold on; grid on;
+
+    p1 = semilogx(Tg_grid, 10*log10(MSE_tau_an(i, :)     + eps), '-o', ...
+        'Color', [0 0.447 0.741], 'LineWidth', 1.5, 'MarkerSize', 6, ...
+        'DisplayName', 'MSE Analitico');
+    p2 = semilogx(Tg_grid, 10*log10(MSE_tau_int(i, :)    + eps), '--x', ...
+        'Color', [0.85 0.325 0.098], 'LineWidth', 1.4, 'MarkerSize', 7, ...
+        'DisplayName', 'MSE Interpolato');
+    p3 = semilogx(Tg_grid, 10*log10(CRB_tau_joint(i, :)  + eps), 'k-s', ...
+        'LineWidth', 1.8, 'MarkerSize', 5, 'DisplayName', 'CRB Joint');
+    p4 = semilogx(Tg_grid, 10*log10(CRB_tau_single(i, :) + eps), 'm--^', ...
+        'LineWidth', 1.5, 'MarkerSize', 5, 'DisplayName', 'CRB Single');
+
+    hold off;
+    set(gca, 'XScale', 'log', 'XTick', Tg_grid, 'XMinorGrid', 'off');
+    xlim([Tg_grid(1)*0.85, Tg_grid(end)*1.15]);
+    title(gamma_titles{i});
+    if i == 1
+        ylabel('MSE(\tau) [dB re campioni^2]');
+    end
+end
+
+% --- RIGA 2: MSE(D_omega) vs Tg ---
+for i = 1:length(gamma)
+    ax_dw(i) = nexttile(length(gamma) + i);
+    hold on; grid on;
+
+    semilogx(Tg_grid, 10*log10(MSE_D_omega_an(i, :)     + eps), '-o', ...
+        'Color', [0 0.447 0.741], 'LineWidth', 1.5, 'MarkerSize', 6);
+    semilogx(Tg_grid, 10*log10(MSE_D_omega_int(i, :)    + eps), '--x', ...
+        'Color', [0.85 0.325 0.098], 'LineWidth', 1.4, 'MarkerSize', 7);
+    semilogx(Tg_grid, 10*log10(CRB_D_omega_joint(i, :)  + eps), 'k-s', ...
+        'LineWidth', 1.8, 'MarkerSize', 5);
+    semilogx(Tg_grid, 10*log10(CRB_D_omega_single(i, :) + eps), 'm--^', ...
+        'LineWidth', 1.5, 'MarkerSize', 5);
+
+    hold off;
+    set(gca, 'XScale', 'log', 'XTick', Tg_grid, 'XMinorGrid', 'off');
+    xlim([Tg_grid(1)*0.85, Tg_grid(end)*1.15]);
+    xlabel('Durata impulso T_g [campioni]');
+    if i == 1
+        ylabel('MSE(\Delta\omega) [dB re (rad/campione)^2]');
+    end
+end
+
+% Scala Y allineata per riga per leggere subito l'effetto del coupling al variare di gamma
+linkaxes(ax_tau, 'y');
+linkaxes(ax_dw,  'y');
+
+lgd = legend([p1, p2, p3, p4], 'Orientation', 'horizontal');
+lgd.Layout.Tile = 'south';
+
+
+%% 2.3 - Up-Down Chirp
+
+% 2.3.a 
+
+% Dimension of the Ambiguity Function Matrix
+N_tau = 4*N;
+N_D_omega = 4*N;
+
+% number of samples for the filter
+K = K_chosen;
+
+% Griglie di ricerca per l'Ambiguity Function
+tau_grid     = linspace(0 , N, N_tau).';           
+D_omega_grid = linspace(-pi/2, pi/2, N_D_omega).';  
+
+SNR_dB_local = 25;
+rho_local = 0;
+
+w = noise_generate(a, SNR_dB_local, rho_local, 2*N);
+
+% Due figure separate 1 x 3 nello stesso stile del punto 2.1.a
+fig_an_23  = figure('Name', '2.3a - Analytic Ambiguity Function (Up+Down)', ...
+    'Position', [100, 100, 1200, 350]);
+fig_int_23 = figure('Name', '2.3a - Interpolated Ambiguity Function (Up+Down)', ...
+    'Position', [100, 500, 1200, 350]);
+
+Ambiguity_mod_an  = zeros(length(D_omega_grid), length(tau_grid));
+Ambiguity_mod_int = zeros(length(D_omega_grid), length(tau_grid));
+
+for i = 1 : length(gamma)
+
+    g_up =  gamma(i);
+    g_down = -g_up;
+    [x_an_up, x_int_up] = chirp_generate(tau, n, a, Tg, omega_0, D_omega, g_up, phi, K, N);
+    [x_an_down, x_int_down] = chirp_generate(tau, n, a, Tg, omega_0, D_omega, g_down, phi, K, N);
+
+    x_an = [x_an_up; x_an_down] + w;
+    x_int = [x_int_up; x_int_down] + w;
+
+    for k = 1:length(tau_grid)
+        % Fase per tutte le D_omega contemporaneamente: matrice (M_w x N)
+        u = n - tau_grid(k);
+        v = exp(-((n - tau_grid(k)).^2) / (2 * Tg^2));
+        phase_up = [(omega_0 + D_omega_grid) * u.' + g_up * (u.^2).'];
+        phase_down = [(omega_0 + D_omega_grid) * u.' + g_down * (u.^2).'];
+
+        % I chirp generati devono essere delle matrici di dimensione
+        % N_D_omega x N_tau
+        c_I = [v.' .* cos(phase_up), v.' .* cos(phase_down)];
+        c_Q = [v.' .* sin(phase_up), v.' .* sin(phase_down)];
+
+        % Correlazione lungo n tramite prodotto matriciale: vettori (M_w x 1)
+        psi_an_I = c_I * x_an;
+        psi_an_Q = c_Q * x_an;
+
+        psi_int_I = c_I * x_int;
+        psi_int_Q = c_Q * x_int;
+
+        % Modulo dell'Ambiguity Function (oppure senza sqrt per il modulo quadro)
+        Ambiguity_mod_an(:,k) = sqrt(psi_an_I.^2 + psi_an_Q.^2);
+        Ambiguity_mod_int(:,k) = sqrt(psi_int_I.^2 + psi_int_Q.^2);
+
+    end
+
+    massimo = max(Ambiguity_mod_an(:));
+    A_an_dB  = 20*log10(Ambiguity_mod_an  / massimo + eps);
+    A_int_dB = 20*log10(Ambiguity_mod_int / massimo + eps);
+
+    % Figura 1: Analitico (1 x 3)
+    figure(fig_an_23);
+    subplot(1, length(gamma), i);
+    imagesc(tau_grid, D_omega_grid, A_an_dB);
+    set(gca, 'YDir', 'normal'); caxis([-40 0]); colormap('jet'); colorbar;
+    xlabel('\tau [campioni]'); ylabel('\Delta\omega [rad/campione]');
+    title(sprintf('Analitico (Up+Down), \\gamma = %.5f', g_up));
+
+    % Figura 2: Interpolato (1 x 3)
+    figure(fig_int_23);
+    subplot(1, length(gamma), i);
+    imagesc(tau_grid, D_omega_grid, A_int_dB);
+    set(gca, 'YDir', 'normal'); caxis([-40 0]); colormap('jet'); colorbar;
+    xlabel('\tau [campioni]'); ylabel('\Delta\omega [rad/campione]');
+    title(sprintf('Interpolato (Up+Down), \\gamma = %.5f', g_up));
+
+end
+
+%% 2.3.b
+
+g = gamma(3);
+rho_local = 0;
+
+SNR_dB_grid = (-10:2:30).';
+
+K = K_chosen;
+
+% Number of Monte-Carlo realizations
+M = 200;   
+
+% Energia dell'inviluppo gaussiano
+Ev = sum(exp(-(n - N/2).^2 / Tg^2));
+
+MSE_tau_an = zeros(length(gamma), length(SNR_dB_grid));
+MSE_D_omega_an = zeros(length(gamma), length(SNR_dB_grid));
+MSE_tau_int = zeros(length(gamma), length(SNR_dB_grid));
+MSE_D_omega_int = zeros(length(gamma), length(SNR_dB_grid));
+
+% Preallocazione CRB teorici (analitici)
+CRB_tau_joint = zeros(length(gamma), length(SNR_dB_grid));
+CRB_D_omega_joint  = zeros(length(gamma), length(SNR_dB_grid));
+CRB_tau_single= zeros(length(gamma), length(SNR_dB_grid));
+CRB_D_omega_single = zeros(length(gamma), length(SNR_dB_grid));
 
 
 
 
 
-%%%%%%%%%%%%%%%%%%%%%
-%% LOCAL FUNCTIONS %%
-%%%%%%%%%%%%%%%%%%%%%
+
+
+
+%%
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+                                        %%%%%%%%%%%%%%%%%%%
+                                        % LOCAL FUNCTIONS %
+                                        %%%%%%%%%%%%%%%%%%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+
+
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 %% Local Function Delayed Chirp Generation %%
@@ -825,3 +1071,61 @@ D_omega_hat = D_omega_grid(r_max);
 
 end
 
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Local Function MSE Estimator %%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+
+function [MSE_tau_an, MSE_D_omega_an, MSE_tau_int, MSE_D_omega_int] = run_mse(M, N, n, a, SNR_dB, rho, omega_0, g, K)
+
+for m = 1:M
+
+    % For every realization I evaluate the new parameters
+    tau_m     = N/2 - 2 + 4 * rand(1);
+    D_omega_m = -pi/64 + (pi/32) * rand(1);
+    phi_m     = 2 * pi * rand(1);
+
+    w_m = noise_generate(a, SNR_dB, rho, N);
+
+    [x_an, x_int] = chirp_generate(tau_m, n, a, Tg_grid(is), omega_0, D_omega_m, g_is, phi_m, K, N);
+
+    x_an  = x_an  + w_m;
+    x_int = x_int + w_m;
+
+    % MLE Estimation
+    [tau_hat_an,  D_omega_hat_an]  = run_mle(x_an, exponential,  n, Tg_grid(is), omega_0, g);
+    [tau_hat_int, D_omega_hat_int] = run_mle(x_int, exponential , n, Tg_grid(is), omega_0, g);
+
+    err_tau_an(m) = tau_hat_an - tau_m;
+    err_D_omega_an(m) = D_omega_hat_an - D_omega_m;
+    err_tau_int(m) = tau_hat_int - tau_m;
+    err_D_omega_int(m) = D_omega_hat_int - D_omega_m;
+end
+
+MSE_tau_an = mean(err_tau_an.^2);
+MSE_D_omega_an = mean(err_D_omega_an.^2);
+MSE_tau_int = mean(err_tau_int.^2);
+MSE_D_omega_int = mean(err_D_omega_int.^2);  
+
+end
+
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Local Function CRB Estimator %%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+
+function [CRB_tau_single, CRB_D_omega__single, CRB_tau_joint, CRB_D_omega_joint] = run_crb(Tg, g, snr_lin, Ev)
+J_tt = (1 / (2 * Tg^2)) + 2 * (g^2) * (Tg^2);
+J_ww = (Tg^2) / 2;
+J_tw = -g * (Tg^2);
+
+CRB_tau_single = 1 / (snr_lin * Ev * J_tt);
+CRB_D_omega_single  = 1 / (snr_lin * Ev * J_ww);
+
+det_J = J_tt * J_ww - J_tw^2;
+CRB_tau_joint  = (J_ww / det_J) / (snr_lin * Ev);
+CRB_D_omega_joint = (J_tt / det_J) / (snr_lin * Ev);
+
+end
