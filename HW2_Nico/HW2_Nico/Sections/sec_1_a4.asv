@@ -1,0 +1,8 @@
+% 1.a.4 Relative position
+
+% conosco posizione in 0
+
+for i = 1 : length(step_lenght)
+
+    
+end

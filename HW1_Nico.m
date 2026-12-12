@@ -758,7 +758,11 @@ tau_grid     = linspace(0 , N, N_tau).';
 D_omega_grid = linspace(-pi/2, pi/2, N_D_omega).';  
 
 SNR_dB_local = 25;
+SNR_lin_local = 10^(SNR_dB_local / 10);
 rho_local = 0;
+
+% Energia dell'inviluppo gaussiano
+Ev = sum(exp(-(n - N/2).^2 / Tg^2));
 
 w = noise_generate(a, SNR_dB_local, rho_local, 2*N);
 
@@ -770,6 +774,13 @@ fig_int_23 = figure('Name', '2.3a - Interpolated Ambiguity Function (Up+Down)', 
 
 Ambiguity_mod_an  = zeros(length(D_omega_grid), length(tau_grid));
 Ambiguity_mod_int = zeros(length(D_omega_grid), length(tau_grid));
+
+% Preallocazione CRB teorici (analitici)
+CRB_tau_joint = zeros(length(gamma), 1);
+CRB_D_omega_joint  = zeros(length(gamma), 1);
+CRB_tau_single= zeros(length(gamma), 1);
+CRB_D_omega_single = zeros(length(gamma), 1);
+
 
 for i = 1 : length(gamma)
 
@@ -805,10 +816,13 @@ for i = 1 : length(gamma)
         Ambiguity_mod_int(:,k) = sqrt(psi_int_I.^2 + psi_int_Q.^2);
 
     end
-
+    
     massimo = max(Ambiguity_mod_an(:));
     A_an_dB  = 20*log10(Ambiguity_mod_an  / massimo + eps);
     A_int_dB = 20*log10(Ambiguity_mod_int / massimo + eps);
+
+    [CRB_tau_single(i), CRB_D_omega_single(i), CRB_tau_joint(i), CRB_D_omega_joint(i)] = run_crb_up_down(Tg, g_up, g_down, SNR_lin_local, Ev);
+
 
     % Figura 1: Analitico (1 x 3)
     figure(fig_an_23);
@@ -834,7 +848,7 @@ g = gamma(3);
 rho_local = 0;
 
 SNR_dB_grid = (-10:2:30).';
-
+ 
 K = K_chosen;
 
 % Number of Monte-Carlo realizations
@@ -1081,9 +1095,30 @@ end
 
 
 function [CRB_tau_single, CRB_D_omega_single, CRB_tau_joint, CRB_D_omega_joint] = run_crb(Tg, g, snr_lin, Ev)
+
 J_tt = (1 / (2 * Tg^2)) + 2 * (g^2) * (Tg^2);
 J_ww = (Tg^2) / 2;
 J_tw = -g * (Tg^2);
+
+CRB_tau_single = 1 / (snr_lin * Ev * J_tt);
+CRB_D_omega_single  = 1 / (snr_lin * Ev * J_ww);
+
+det_J = J_tt * J_ww - J_tw^2;
+CRB_tau_joint  = (J_ww / det_J) / (snr_lin * Ev);
+CRB_D_omega_joint = (J_tt / det_J) / (snr_lin * Ev);
+
+end
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Local Function CRB Estimator (Up-Down Chirp)%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+
+function [CRB_tau_single, CRB_D_omega_single, CRB_tau_joint, CRB_D_omega_joint] = run_crb_up_down(Tg, g_up, g_down, snr_lin, Ev)
+
+J_tt = (1 / (2 * Tg^2)) + 2 * (g_up^2) * (Tg^2) + (1 / (2 * Tg^2)) + 2 * (g_down^2) * (Tg^2);
+J_ww = (Tg^2) / 2 + (Tg^2) / 2;
+J_tw = (-g_up) * (Tg^2) + (-g_down) * (Tg^2);
 
 CRB_tau_single = 1 / (snr_lin * Ev * J_tt);
 CRB_D_omega_single  = 1 / (snr_lin * Ev * J_ww);
