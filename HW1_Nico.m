@@ -21,93 +21,19 @@ gamma = [0, pi/2048, pi/512].';
 tau = N/2-2 + 4*rand(1);
 D_omega = -pi/64 + (pi/32)*rand(1);
 phi = 2*pi*rand(1);
-
+N =256;
+SNR_dB = 25;
 K_chosen = 20; % Final chosen interpolator length to get a maximum error of -40dB
 
+%This parameter is used for MLE estimation
+guard_bins_chosen = 2;
+N_fft = 1025;
 
 
 
-%% 1.1 Signal Generation by Truncation:    Correlated noise by truncated AR filtering
+%% 1.1 Correlated noise by truncated AR filtering
 
-rho_values = [0, 0.5, 0.9, 0.99];         %AR(1) filter parameter
-N0_values  = [0 5 10 20 50 100 200].';    %warm-up length
-N_values   = linspace(20, 200, 10);       %number of valid samples
-sigma_omega  = 1;                             %power of noise w (normalized MSE)
-sigma_u = 1;                              %power of white noise u
-epsilon = 1e-4;                           %MSE value for finished transient
-
-L = 20000;                                % number of Monte-Carlo simulations (-43dB)
-%this way the variance floor due to Monte-Carlo simulation in below (-40dB)
-%which is the epsilon
-
-%Non-Bayesian MSE matrix (for any value of rho, N, N0)
-MSE_mat = zeros(length(rho_values), length(N_values), length(N0_values));
-
-for ir = 1:length(rho_values)
-    rho = rho_values(ir);
-
-    % Filter AR(1): w[n] - rho*w[n-1] = sqrt(1-rho^2)*sigma_w*u[n]
-    a_ar = [1, -rho];
-    b_ar = sqrt(1 - rho^2) * sigma_omega;
-
-    for iN = 1:length(N_values)
-        M = N_values(iN);
-
-        Cww = (sigma_omega^2) * toeplitz(rho.^(0:(M-1))); %Ideal Covariance matrix
-
-        for i0 = 1:length(N0_values)
-            N0 = N0_values(i0);
-
-            %white noise input of the filter
-            u = sigma_u * randn(N0 + M, L); %L realizations in parallel for Monte-Carlo
-
-            %colored noise (white noise in AR(1) IIR filter
-            w = filter(b_ar, a_ar, u, [], 1);
-            w = w(N0 + 1 : end, :); % discard N0 IIR filter warm-up samples
-
-            % Sample Covariance
-            C_hat = (w * w.') / L;
-
-            MSE_mat(ir, iN, i0) = mean((C_hat - Cww).^2, 'all'); %scalar value
-        end
-    end
-end
-
-
-% Plot of MSE [dB] vs N0 for any rho value, with the varying of N
-figure('Name', '1.1 - MSE vs Warm-up Length N0', 'Position', [100, 100, 1100, 750]);
-tiledlayout(2, 2, 'TileSpacing', 'compact', 'Padding', 'compact');
-
-colors = parula(length(N_values));
-
-for ir = 1:length(rho_values)
-    nexttile; hold on; grid on;
-
-    for iN = 1:length(N_values)
-        mse_curve = squeeze(MSE_mat(ir, iN, :));
-        plot(N0_values, 10*log10(mse_curve), '-o', ...
-            'Color', colors(iN, :), 'MarkerSize', 4, ...
-            'DisplayName', sprintf('N = %d', N_values(iN)));
-    end
-
-    hold off;
-    xlabel('Warm-up length N_0 [samples]');
-    ylabel('MSE [dB]');
-    title(sprintf('\\rho = %.2f  (L = %d)', rho_values(ir), L));
-    ylim([-50 0]);
-
-    if ir == length(rho_values)
-        legend('Location', 'northeastoutside');
-    end
-end
-
-%Computation of the N0 value to finish the transient
-N0_ideal = zeros(size(rho_values));
-for ir = 1:length(rho_values)
-    rho = rho_values(ir);
-    N0_ideal(ir) = ceil(log(1/epsilon) / (4 * (1 - abs(rho))));
-    fprintf("rho = %.2f -> ideal N0  = %.2f samples\n", rho, N0_ideal(ir));
-end
+sec_1.1;
 
 %% 1.2 The effect of the truncated ideal filter
 
@@ -271,7 +197,6 @@ end
 
 % Arbitrary values
 rho = 0.5;                                
-SNR_dB = 25;
 
 % If the noise is generated here I'm comparing the two waveforms for the
 % same noise samples
@@ -371,90 +296,76 @@ legend('Location', 'northeast');
 
 %% 2.1.a Ambiguity Function
 
-% Dimension of the Ambiguity Function Matrix
-N_tau = 2*N;
-N_D_omega = 2*N;
 
-% number of samples for the filter
-K = K_chosen;
+% 1) Vettore tempi discreti n (colonna N x 1) e griglia tau fitta (riga 1 x N_tau)
+n        = (1 : N).';
+step_tau = 0.25;                   % Passo sub-campione (usa 0.1 per ancora più dettaglio)
+tau_grid = (1 : step_tau : N);     % Stesso intervallo [1, N] di n
+N_tau    = length(tau_grid);
 
-% Griglie di ricerca per l'Ambiguity Function
-tau_grid     = linspace(0 , N, N_tau).';           
-D_omega_grid = linspace(-2*pi, 2*pi, N_D_omega).';  
+% Differenza esterna: matrice (N x N_tau)
+u = n - tau_grid;
 
-% Arbitrary values
-rho = 0.5;                                
+% 2) Griglia Doppler fitta tramite zero-padding FFT
+N_fft        = 4096;
+D_omega_fft  = (-N_fft/2 : N_fft/2 - 1).' * (2*pi / N_fft);
+valid_mask = (D_omega_fft >= -pi/2) & (D_omega_fft <= pi/2);
+D_omega_grid = D_omega_fft(valid_mask);
+
+% 3) Parametri filtro interpolatore e rumore
+K      = K_chosen;
+rho    = 0.5;
 SNR_dB = 25;
+w      = noise_generate(a, SNR_dB, rho, N);
+w      = w(:);
 
-% If the noise is generated here I'm comparing the two waveforms for the
-% same noise samples
-w = noise_generate(a, SNR_dB, rho, N);
-
-fig_an = figure('Name', 'Analytic Ambiguity Function', 'Position', [100, 100, 1200, 350]);
-fig_int = figure ('Name', 'Interpolated Ambiguity Function', 'Position', [100, 100, 1200, 350]);
-
-% Preallocazione della matrice 2D: colonne = D_omega, righe = tau
-Ambiguity_mod_an = zeros(length(tau_grid), length(D_omega_grid));
-Ambiguity_mod_int = zeros(length(tau_grid), length(D_omega_grid));
+fig_an  = figure('Name', 'Analytic Ambiguity Function',     'Position', [100, 100, 1250, 360]);
+fig_int = figure('Name', 'Interpolated Ambiguity Function', 'Position', [100, 500, 1250, 360]);
 
 for i = 1:length(gamma)
     g = gamma(i);
-    
+
+    % Genera i segnali usando lo stesso vettore n = (1:N).'
     [x_an, x_int] = chirp_generate(tau, n, a, Tg, omega_0, D_omega, g, phi, K, N);
 
-    %x_an = x_an + w;
-    %x_int = x_int + w;
+    x_an  = x_an(:)  + w;
+    x_int = x_int(:) + w;
 
+    % Template analitico complesso (N x N_tau) valutato ai ritardi frazionari tau_grid
+    exp_mat = exp(-(u.^2) / (2 * Tg^2) - 1j * (omega_0 * u + g * (u.^2)));
 
-    for k = 1:length(tau_grid)
-        % Fase per tutte le D_omega contemporaneamente: matrice (M_w x N)
-        u = n - tau_grid(k);
-        v = exp(-((n - tau_grid(k)).^2) / (2 * Tg^2));
-        phase = (omega_0 + D_omega_grid) * (n - tau_grid(k)).' + g * (((n - tau_grid(k)).^2).');
+    % FFT lungo le colonne (dimensione 1)
+    Z_an  = fftshift(fft(x_an  .* exp_mat, N_fft, 1), 1);
+    Z_int = fftshift(fft(x_int .* exp_mat, N_fft, 1), 1);
 
-        % I chirp generati devono essere delle matrici di dimensione
-        % N_D_omega x N_tau
-        c_I = v.' .* cos(phase);
-        c_Q = v.' .* sin(phase);
+    Ambiguity_mod_an  = abs(Z_an(valid_mask, :));
+    Ambiguity_mod_int = abs(Z_int(valid_mask, :));
 
-        % Correlazione lungo n tramite prodotto matriciale: vettori (M_w x 1)
-        psi_an_I = c_I * x_an;
-        psi_an_Q = c_Q * x_an;
-
-        psi_int_I = c_I * x_int;
-        psi_int_Q = c_Q * x_int;
-
-        % Modulo dell'Ambiguity Function (oppure senza sqrt per il modulo quadro)
-        Ambiguity_mod_an(:,k) = sqrt(psi_an_I.^2 + psi_an_Q.^2);
-        Ambiguity_mod_int(:,k) = sqrt(psi_int_I.^2 + psi_int_Q.^2);
-
-    end
-
-    massimo = max(Ambiguity_mod_an(:));
+    % Normalizzazione in dB rispetto al massimo analitico
+    massimo  = max(Ambiguity_mod_an(:));
     A_an_dB  = 20*log10(Ambiguity_mod_an  / massimo + eps);
     A_int_dB = 20*log10(Ambiguity_mod_int / massimo + eps);
 
+    % --- Plot Analitico ---
+    figure(fig_an);
+    subplot(1, length(gamma), i);
+    imagesc(tau_grid, D_omega_grid, A_an_dB);
+    set(gca, 'YDir', 'normal');
+    clim([-40 0]); colormap('jet'); colorbar;
+    xlabel('\tau [campioni]');
+    ylabel('\Delta\omega [rad/campione]');
+    title(sprintf('Analitico, \\gamma = %.5f', g));
 
-figure(fig_an);
-
-subplot(1, length(gamma), i);                      % riga 1: analitico
-imagesc(tau_grid, D_omega_grid, A_an_dB);
-set(gca, 'YDir', 'normal'); caxis([-40 0]); colormap('jet'); colorbar;
-xlabel('\tau [campioni]'); ylabel('\Delta\omega [rad/campione]');
-title(sprintf('Analitico, \\gamma = %.5f', g));
-if i == length(gamma); end
-
-figure (fig_int);
-subplot(1, length(gamma), i);      % riga 2: interpolato
-imagesc(tau_grid, D_omega_grid, A_int_dB);
-set(gca, 'YDir', 'normal'); caxis([-40 0]); colormap('jet'); colorbar;
-xlabel('\tau [campioni]'); ylabel('\Delta\omega [rad/campione]');
-title(sprintf('Spline, \\gamma = %.5f', g));
-if i == length(gamma); end
-
+    % --- Plot Interpolato (Spline) ---
+    figure(fig_int);
+    subplot(1, length(gamma), i);
+    imagesc(tau_grid, D_omega_grid, A_int_dB);
+    set(gca, 'YDir', 'normal');
+    clim([-40 0]); colormap('jet'); colorbar;
+    xlabel('\tau [campioni]');
+    ylabel('\Delta\omega [rad/campione]');
+    title(sprintf('Spline (K = %d), \\gamma = %.5f', K, g));
 end
-
-
 
 %% 2.1b 
 
@@ -480,20 +391,25 @@ w = noise_generate(a, SNR_dB, rho, N);
 
 % the declaration of this value is useful in 2.2.c and 2.2.d, in order to reduce
 % drastically the number of computations (because of the Monte Carlo simulation)
-tau_grid    = (N/2 - 10 : 0.5 : N/2 + 10);
+
+tau_step = 0.5;
+% 1 x (N_tau_coarse + 2*guard_bins*tau_step)
+tau_grid = (N/2 - 2 - (guard_bins * tau_step) : tau_step : ...
+    N/2 + 2 + (guard_bins*tau_step));
 u  = n - tau_grid;
 exponential = exp(-u.^2 / (2*Tg^2) - 1j * (omega_0 * u + g * u.^2));
+
 
 for i = 1:length(gamma)
     g = gamma(i);
 
     [x_an, x_int] = chirp_generate(tau, n, a, Tg, omega_0, D_omega, g, phi, K, N);
 
-    % MLE values are computed by using the Local Function run_mle, declared
-    % in the code
+    x_an = x_an + w;
+    x_int = x_int + w;
 
-    [tau_hat_an,  D_omega_hat_an,  tau_coarse_an,  D_omega_coarse_an]  = run_mle(x_an, exponential, n, Tg, omega_0, g);
-    [tau_hat_int, D_omega_hat_int, tau_coarse_int, D_omega_coarse_int] = run_mle(x_int, exponential, n, Tg, omega_0, g);
+    [tau_hat_an,  D_omega_hat_an,  tau_coarse_an,  D_omega_coarse_an]  = run_mle(x_an, exponential, tau_grid, N_fft, guard_bins_chosen);
+    [tau_hat_int, D_omega_hat_int, tau_coarse_int, D_omega_coarse_int] = run_mle(x_int, exponential, tau_grid, N_fft, guard_bins_chosen);
 
     fprintf('\n================ gamma = %.5f ================\n', g);
     fprintf('Parametro |   Vero    |  Coarse   |   Fine    | Err Coarse |  Err Fine\n');
@@ -540,7 +456,7 @@ for i = 1:length(gamma)
 
     % the declaration of this value is useful in 2.2.c, in order to reduce
     % drastically the number of computations (because of the Monte Carlo simulation)
-    tau_grid    = (N/2 - 10 : 0.5 : N/2 + 10);
+    tau_grid    = (N/2 - 2 : 0.5 : N/2 + 2);
     u  = n - tau_grid;
     exponential = exp(-u.^2 / (2*Tg^2) - 1j * (omega_0 * u + g * u.^2));
 
@@ -621,7 +537,17 @@ lgd = legend([p1, p2, p3, p4], 'Orientation', 'horizontal');
 lgd.Layout.Tile = 'south';
 
 
-%% 2.2.d
+%% 2.2.d 
+
+
+% Nota interessante: nello script dell'MLE non c'è una dipendenza esplicita
+% dai parametri N, gamma e Tg. Nonostante questo possa apparire fuorviante,
+% trova spiegazione nel fatto che il vettore exponential, dichiarato
+% esternamente per evitare la ripetizione di questo calcolo all'interno del
+% Monte Carlo, dipenda da tutti e tre i parametri.
+% Per quanto riguarda il CRB, Tg e gamma vengono utilizzati  direttamente
+% nella funzione, mentre la dipendena da N è dovuta al parametro Ev_is
+
 
 rho_local = 0;
 SNR_dB_local = 10;
@@ -754,7 +680,7 @@ N_D_omega = 4*N;
 K = K_chosen;
 
 % Griglie di ricerca per l'Ambiguity Function
-tau_grid     = linspace(0 , N, N_tau).';           
+tau_grid     = linspace(0 , 2*N, N_tau).';           
 D_omega_grid = linspace(-pi/2, pi/2, N_D_omega).';  
 
 SNR_dB_local = 25;
@@ -764,13 +690,24 @@ rho_local = 0;
 % Energia dell'inviluppo gaussiano
 Ev = sum(exp(-(n - N/2).^2 / Tg^2));
 
+% Fasi indipendenti per i due chirp e normalizzazione energia totale (a / sqrt(2))
+phi_1  = 2*pi * rand(1);
+phi_2  = 2*pi * rand(1);
+a_half = a / sqrt(2);
+
 w = noise_generate(a, SNR_dB_local, rho_local, 2*N);
 
-% Due figure separate 1 x 3 nello stesso stile del punto 2.1.a
-fig_an_23  = figure('Name', '2.3a - Analytic Ambiguity Function (Up+Down)', ...
-    'Position', [100, 100, 1200, 350]);
-fig_int_23 = figure('Name', '2.3a - Interpolated Ambiguity Function (Up+Down)', ...
-    'Position', [100, 500, 1200, 350]);
+% --- FIGURE 2D (imagesc) ---
+fig_an_23  = figure('Name', '2.3a - 2D Analytic Ambiguity Function (Up+Down)', ...
+    'Position', [50, 500, 1200, 350]);
+fig_int_23 = figure('Name', '2.3a - 2D Interpolated Ambiguity Function (Up+Down)', ...
+    'Position', [50, 100, 1200, 350]);
+
+% --- FIGURE 3D (surf a due variabili) ---
+fig_an_23_3d  = figure('Name', '2.3a - 3D Analytic Ambiguity Function (Up+Down)', ...
+    'Position', [100, 450, 1200, 400]);
+fig_int_23_3d = figure('Name', '2.3a - 3D Interpolated Ambiguity Function (Up+Down)', ...
+    'Position', [100, 50, 1200, 400]);
 
 Ambiguity_mod_an  = zeros(length(D_omega_grid), length(tau_grid));
 Ambiguity_mod_int = zeros(length(D_omega_grid), length(tau_grid));
@@ -781,13 +718,16 @@ CRB_D_omega_joint  = zeros(length(gamma), 1);
 CRB_tau_single= zeros(length(gamma), 1);
 CRB_D_omega_single = zeros(length(gamma), 1);
 
+% Griglia 2D per il plot 3D (leggermente sottocampionata per fluidità grafica)
+step_3d = 4;
+[TAU_3D, DW_3D] = meshgrid(tau_grid(1:step_3d:end), D_omega_grid(1:step_3d:end));
 
 for i = 1 : length(gamma)
 
     g_up =  gamma(i);
     g_down = -g_up;
-    [x_an_up, x_int_up] = chirp_generate(tau, n, a, Tg, omega_0, D_omega, g_up, phi, K, N);
-    [x_an_down, x_int_down] = chirp_generate(tau, n, a, Tg, omega_0, D_omega, g_down, phi, K, N);
+    [x_an_up, x_int_up] = chirp_generate(tau, n, a_half, Tg, omega_0, D_omega, g_up, phi_1, K, N);
+    [x_an_down, x_int_down] = chirp_generate(tau, n, a_half, Tg, omega_0, D_omega, g_down, phi_2, K, N);
 
     x_an = [x_an_up; x_an_down] + w;
     x_int = [x_int_up; x_int_down] + w;
@@ -821,58 +761,150 @@ for i = 1 : length(gamma)
     A_an_dB  = 20*log10(Ambiguity_mod_an  / massimo + eps);
     A_int_dB = 20*log10(Ambiguity_mod_int / massimo + eps);
 
-    [CRB_tau_single(i), CRB_D_omega_single(i), CRB_tau_joint(i), CRB_D_omega_joint(i)] = run_crb_up_down(Tg, g_up, g_down, SNR_lin_local, Ev);
+    [CRB_tau_single(i), CRB_D_omega_single(i), CRB_tau_joint(i), CRB_D_omega_joint(i)] = run_crb_up_down(Tg, g_up, SNR_lin_local, Ev);
 
-
-    % Figura 1: Analitico (1 x 3)
+% --- PLOT 2D: Analitico ---
     figure(fig_an_23);
     subplot(1, length(gamma), i);
     imagesc(tau_grid, D_omega_grid, A_an_dB);
-    set(gca, 'YDir', 'normal'); caxis([-40 0]); colormap('jet'); colorbar;
+    set(gca, 'YDir', 'normal'); clim([-40 0]); colormap('jet'); colorbar;
     xlabel('\tau [campioni]'); ylabel('\Delta\omega [rad/campione]');
-    title(sprintf('Analitico (Up+Down), \\gamma = %.5f', g_up));
+    title(sprintf('2D Analitico (Up+Down), \\gamma = %.5f', g_up));
 
-    % Figura 2: Interpolato (1 x 3)
+    % --- PLOT 2D: Interpolato ---
     figure(fig_int_23);
     subplot(1, length(gamma), i);
     imagesc(tau_grid, D_omega_grid, A_int_dB);
-    set(gca, 'YDir', 'normal'); caxis([-40 0]); colormap('jet'); colorbar;
+    set(gca, 'YDir', 'normal'); clim([-40 0]); colormap('jet'); colorbar;
     xlabel('\tau [campioni]'); ylabel('\Delta\omega [rad/campione]');
-    title(sprintf('Interpolato (Up+Down), \\gamma = %.5f', g_up));
+    title(sprintf('2D Interpolato (Up+Down), \\gamma = %.5f', g_up));
+
+    % --- PLOT 3D: Analitico ---
+    figure(fig_an_23_3d);
+    subplot(1, length(gamma), i);
+    Z_an_3d = A_an_dB(1:step_3d:end, 1:step_3d:end);
+    surf(TAU_3D, DW_3D, Z_an_3d, 'EdgeColor', 'none');
+    shading interp; colormap('jet'); clim([-40 0]); zlim([-40 0]);
+    view(-35, 45); % Angolazione ottimale per vedere la forma a X
+    xlabel('\tau [campioni]'); ylabel('\Delta\omega [rad/camp.]'); zlabel('|A| [dB]');
+    title(sprintf('3D Analitico, \\gamma = %.5f', g_up));
+
+    % --- PLOT 3D: Interpolato ---
+    figure(fig_int_23_3d);
+    subplot(1, length(gamma), i);
+    Z_int_3d = A_int_dB(1:step_3d:end, 1:step_3d:end);
+    surf(TAU_3D, DW_3D, Z_int_3d, 'EdgeColor', 'none');
+    shading interp; colormap('jet'); clim([-40 0]); zlim([-40 0]);
+    view(-35, 45);
+    xlabel('\tau [campioni]'); ylabel('\Delta\omega [rad/camp.]'); zlabel('|A| [dB]');
+    title(sprintf('3D Interpolato, \\gamma = %.5f', g_up));
 
 end
 
 %% 2.3.b
 
 g = gamma(3);
+g_up = g;
+g_down = -g;
 rho_local = 0;
 
 SNR_dB_grid = (-10:2:30).';
  
 K = K_chosen;
+guard_bins = guard_bins_chosen;
 
 % Number of Monte-Carlo realizations
 M = 200;   
 
-% Energia dell'inviluppo gaussiano
-Ev = sum(exp(-(n - N/2).^2 / Tg^2));
 
-MSE_tau_an = zeros(length(gamma), length(SNR_dB_grid));
-MSE_D_omega_an = zeros(length(gamma), length(SNR_dB_grid));
-MSE_tau_int = zeros(length(gamma), length(SNR_dB_grid));
-MSE_D_omega_int = zeros(length(gamma), length(SNR_dB_grid));
+a_half = a/sqrt(2);
 
-% Preallocazione CRB teorici (analitici)
-CRB_tau_joint = zeros(length(gamma), length(SNR_dB_grid));
-CRB_D_omega_joint  = zeros(length(gamma), length(SNR_dB_grid));
-CRB_tau_single= zeros(length(gamma), length(SNR_dB_grid));
-CRB_D_omega_single = zeros(length(gamma), length(SNR_dB_grid));
+MSE_tau_an_single = zeros(1, length(SNR_dB_grid));
+MSE_D_omega_an_single = zeros(1, length(SNR_dB_grid));
+MSE_tau_int_single = zeros(1, length(SNR_dB_grid));
+MSE_D_omega_int_single = zeros(1, length(SNR_dB_grid));
+
+MSE_tau_an_up_down = zeros(1, length(SNR_dB_grid));
+MSE_D_omega_an_up_down = zeros(1, length(SNR_dB_grid));
+MSE_tau_int_up_down = zeros(1, length(SNR_dB_grid));
+MSE_D_omega_int_up_down = zeros(1, length(SNR_dB_grid));
+
+tau_grid = (N/2 - 10 : 0.5 : N/2 + 10);
+u = n - tau_grid;
+exponential = exp(-u.^2/(2*Tg^2) - 1j*(omega_0*u + g*u.^2));
+
+exp_up = exp(-u.^2/(2*Tg^2) - 1j*(omega_0*u + g_up*u.^2));
+exp_down = exp(-u.^2/(2*Tg^2) - 1j*(omega_0*u + g_down*u.^2));
+
+
+for i = 1: length(SNR_dB_grid)
+    snr_db = SNR_dB_grid(i);
+   
+    [MSE_tau_an_single(i), MSE_D_omega_an_single(i), MSE_tau_int_single(i), MSE_D_omega_int_single(i)] = run_mse(M, N, Tg, n, a, snr_db, rho_local, omega_0, g, K, exponential);
+
+    [MSE_tau_an_up_down(i), MSE_D_omega_an_up_down(i), MSE_tau_int_up_down(i), MSE_D_omega_int_up_down(i)] = run_mse_up_down(M, N, Tg, n, a_half, snr_db, rho_local, omega_0, g_up, K, exp_up, exp_down, guard_bins);
+
+end
 
 
 
 
+%% 2.4 Two echoes and resolution
+
+rho_local = 0;
+SNR_dB_local = 20;
+SNR_lin_local = 10^(SNR_dB_local / 10);
+
+% In questo esercizio le fasi dei quattro chirp sono considerate
+% indipendenti tra di loro
+phi_up_1  = 2*pi * rand(1);
+phi_down_1  = 2*pi * rand(1);
+phi_up_2  = 2*pi * rand(1);
+phi_down_2  = 2*pi * rand(1);
+
+a_half = a / sqrt(2);
+
+Ev = sum(exp(-(n - N/2).^2 / Tg^2)); 
+
+K = K_chosen;
+guard_bins = guard_bins_chosen;
+
+% In questo caso ho assunto che potessero variare di un decimo rispetto
+% alla varianza di tau e D_omega, parametro del tutto arbitrario
+d_t = 0.1 * (4^2)/12 * rand(1); 
+d_w =  0.1 * ((pi/32)^2)/12 * rand(1);
+
+tau_1 = tau;
+tau_2 = tau_1 + d_t;
+D_omega_1 = D_omega;
+D_omega_2 = D_omega_1 + d_w;
+
+w = noise_generate(a, SNR_dB_local, rho_local, 2*N);
+
+for i = 1 : length(gamma)
+
+    g_up =  gamma(i);
+    g_down = -g_up;
+
+    tau_grid = (N/2 - 10 : 0.5 : N/2 + 10);
+    u = n - tau_grid;
+    exp_up = exp(-u.^2/(2*Tg^2) - 1j*(omega_0*u + g_up*u.^2));
+    exp_down = exp(-u.^2/(2*Tg^2) - 1j*(omega_0*u + g_down*u.^2));
 
 
+    [x_an_up_1, x_int_up_1] = chirp_generate(tau_1, n, a_half, Tg, omega_0, D_omega_1, g_up, phi_up_1, K, N);
+    [x_an_down_1, x_int_down_1] = chirp_generate(tau_1, n, a_half, Tg, omega_0, D_omega_1, g_down, phi_down_1, K, N);
+
+   
+    [x_an_up_2, x_int_up_2] = chirp_generate(tau_2, n, a_half, Tg, omega_0, D_omega_2, g_up, phi_up_2, K, N);
+    [x_an_down_2, x_int_down_2] = chirp_generate(tau_2, n, a_half, Tg, omega_0, D_omega_2, g_down, phi_down_2, K, N);
+
+    x_an_up = x_an_up_1 + x_an_up_2 + w(1:N);
+    x_an_down = x_an_down_1 + x_an_down_2 + w(N+1:2*N);
+    x_int_up = x_int_up_1 + x_int_up_2 + w(1:N);
+    x_int_down = x_int_down_1 + x_int_down_2 + w(N+1:2*N);
+
+end 
 
 
 
@@ -956,17 +988,16 @@ end
 %% Local Function MLE Estimator %%
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-function [tau_hat, D_omega_hat, tau_coarse,  D_omega_coarse] = run_mle(x, exponential, n, Tg, omega_0, g)
-N = length(n);
-n = n(:);
+function [tau_hat, D_omega_hat, tau_coarse,  D_omega_coarse] = run_mle(x, exponential, tau_grid,  N_fft, guard_bins)
 x = x(:);
 
 % --- PASSO 1: COARSE SEARCH (Griglia in tau + FFT vettorizzata) ---
-tau_grid    = (N/2 - 10 : 0.5 : N/2 + 10);       % 1 x N_tau_coarse
-N_fft       = 2048;
-D_omega_fft = (-N_fft/2 : N_fft/2 - 1).' * (2*pi / N_fft);
 
-valid_mask   = (D_omega_fft >= -pi/16) & (D_omega_fft <= pi/16);
+D_omega_step = (2*pi / N_fft);
+D_omega_fft = (-N_fft/2 : N_fft/2 - 1).' * D_omega_step;
+
+valid_mask = (D_omega_fft >= -pi/64 - (guard_bins * D_omega_step)) & ...
+    (D_omega_fft <=  pi/64 + (guard_bins * D_omega_step));
 D_omega_grid = D_omega_fft(valid_mask);
 
 % De-chirping in parallelo per tutti i ritardi di tau_grid (matrice N x N_tau_coarse)
@@ -989,8 +1020,10 @@ D_omega_hat = D_omega_grid(r_max);
 
 % 2. Fine Search: vertice del paraboloide 2D su log(A_coarse)
 % dato che per il chirp gaussiano ln∣A(τ,Δω)∣ è analiticamente un paraboloide esatto,
-% estrarre il vertice dal blocchetto 3×3 attorno al massimo della FFT elimina completamente 
-% tutti i 25 miliardi di exp() della fine search.
+% estrarre il vertice dal blocchetto 3×3 attorno al massimo della FFT 
+
+    % Verifichiamo che il massimo discreto non sia ai bordi della matrice
+    % A_coarse, perché ho bisogno che il picco abbia un campione "prima" e uno "dopo" 
     if r_max > 1 && r_max < size(A_coarse, 1) && c_max > 1 && c_max < size(A_coarse, 2)
         Z = log(A_coarse(r_max-1:r_max+1, c_max-1:c_max+1) + eps);
 
@@ -1011,37 +1044,120 @@ D_omega_hat = D_omega_grid(r_max);
                 D_omega_hat = D_omega_hat + d_w * (D_omega_grid(2) - D_omega_grid(1));
             end
         end
+        else
+        % Fallback 1D se un outlier cade sul bordo: raffina almeno l'asse con 3 punti validi
+        if c_max > 1 && c_max < size(A_coarse, 2)
+            z_t  = log(A_coarse(r_max, c_max-1:c_max+1) + eps);
+            h_tt = z_t(3) - 2*z_t(2) + z_t(1);
+            if h_tt < 0
+                d_t = -0.5 * (z_t(3) - z_t(1)) / h_tt;
+                if abs(d_t) <= 1
+                    tau_hat = tau_hat + d_t * tau_step;
+                end
+            end
+        end
+        if r_max > 1 && r_max < size(A_coarse, 1)
+            z_w  = log(A_coarse(r_max-1:r_max+1, c_max) + eps);
+            h_ww = z_w(3) - 2*z_w(2) + z_w(1);
+            if h_ww < 0
+                d_w = -0.5 * (z_w(3) - z_w(1)) / h_ww;
+                if abs(d_w) <= 1
+                    D_omega_hat = D_omega_hat + d_w * D_omega_step;
+                end
+            end
+        end 
     end
 
-    %%%%%% ALTERNETIVA LENTA AL FINE SEARCH
-    %half_tau     = 3;
-    %half_D_omega = 0.04;
-    %N_tau        = 15;
-    %N_D_omega    = 61;
-    %n_iter       = 20;
-    %c2           = -1/(2*Tg^2) - 1j*g;
+end
 
-    %for iter = 1:n_iter
-    %    tau_loc     = linspace(tau_hat - half_tau, tau_hat + half_tau, N_tau);
-    %    D_omega_loc = linspace(D_omega_hat - half_D_omega, D_omega_hat + half_D_omega, N_D_omega).';
 
-    %    u_loc = n - tau_loc;
-    %    base  = x .* exp(c2 * (u_loc.^2) - 1j * omega_0 * u_loc);
-    %    Z_loc = exp(-1j * (D_omega_loc * n.')) * base;
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Local Function MLE Estimator (Up-Down Chirp) %%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-    %    A_loc_sq = real(Z_loc).^2 + imag(Z_loc).^2;
 
-    %    [c_max_f, r_max_f] = max(A_loc_sq, [], 1);
-    %    [~, t_best]        = max(c_max_f);
-    %    w_best             = r_max_f(t_best);
+function [tau_hat, D_omega_hat, tau_coarse,  D_omega_coarse] = run_mle_up_down(x_up, x_down, exp_up, exp_down, tau_grid, N_fft, guard_bins)
 
-    %    tau_hat     = tau_loc(t_best);
-    %    D_omega_hat = D_omega_loc(w_best);
+% --- PASSO 1: COARSE SEARCH (Griglia in tau + FFT vettorizzata) ---
 
-    %    half_tau     = half_tau / 2;
-    %    half_D_omega = half_D_omega / 2;
-    %end
+D_omega_step = (2*pi / N_fft);
+D_omega_fft = (-N_fft/2 : N_fft/2 - 1).' * D_omega_step;
 
+valid_mask = (D_omega_fft >= -pi/64 - (guard_bins * D_omega_step)) & ...
+    (D_omega_fft <=  pi/64 + (guard_bins * D_omega_step));
+D_omega_grid = D_omega_fft(valid_mask);
+
+% De-chirping in parallelo per tutti i ritardi di tau_grid (matrice N x N_tau_coarse)
+z_up  = x_up .* exp_up;
+z_down = x_down .* exp_down;
+
+% FFT lungo le colonne per entrambi i chirp
+Z_up = fftshift(fft(z_up, N_fft, 1), 1);
+Z_down = fftshift(fft(z_down, N_fft, 1), 1);
+
+% Somma incoerente (moduli quadri) dovuta alle fasi indipendenti phi_1 e phi_2
+A_coarse = abs(Z_up(valid_mask, :)).^2 + abs(Z_down(valid_mask, :)).^2;
+
+% Ricerca massimo 2D senza ind2sub
+[col_max, row_idx] = max(A_coarse, [], 1);
+[~, c_max]         = max(col_max);
+r_max              = row_idx(c_max);
+
+tau_coarse     = tau_grid(c_max);
+D_omega_coarse = D_omega_grid(r_max);
+
+tau_hat     = tau_grid(c_max);
+D_omega_hat = D_omega_grid(r_max);
+
+% 2. Fine Search: vertice del paraboloide 2D su log(A_coarse)
+% dato che per il chirp gaussiano ln∣A(τ,Δω)∣ è analiticamente un paraboloide esatto,
+% estrarre il vertice dal blocchetto 3×3 attorno al massimo della FFT 
+
+% Verifichiamo che il massimo discreto non sia ai bordi della matrice
+% A_coarse, perché ho bisogno che il picco abbia un campione "prima" e uno "dopo" 
+if r_max > 1 && r_max < size(A_coarse, 1) && c_max > 1 && c_max < size(A_coarse, 2)
+    Z = log(A_coarse(r_max-1:r_max+1, c_max-1:c_max+1) + eps);
+
+    g_t  = 0.5 * (Z(2,3) - Z(2,1));
+    g_w  = 0.5 * (Z(3,2) - Z(1,2));
+    h_tt = Z(2,3) - 2*Z(2,2) + Z(2,1);
+    h_ww = Z(3,2) - 2*Z(2,2) + Z(1,2);
+    h_tw = 0.25 * (Z(3,3) - Z(3,1) - Z(1,3) + Z(1,1));
+
+    det_H = h_tt * h_ww - h_tw^2;
+    if h_tt < 0 && det_H > 0
+        % Inversa 2x2 esplicita (evita anche l'overhead del backslash su 2x2)
+        d_t = -( h_ww * g_t - h_tw * g_w) / det_H;
+        d_w = -(-h_tw * g_t + h_tt * g_w) / det_H;
+
+        if abs(d_t) <= 2 && abs(d_w) <= 2
+            tau_hat     = tau_hat     + d_t * tau_step;
+            D_omega_hat = D_omega_hat + d_w * D_omega_step;
+        end
+    end
+else
+    % Fallback 1D se un outlier cade sul bordo: raffina almeno l'asse con 3 punti validi
+    if c_max > 1 && c_max < size(A_coarse, 2)
+        z_t  = log(A_coarse(r_max, c_max-1:c_max+1) + eps);
+        h_tt = z_t(3) - 2*z_t(2) + z_t(1);
+        if h_tt < 0
+            d_t = -0.5 * (z_t(3) - z_t(1)) / h_tt;
+            if abs(d_t) <= 1
+                tau_hat = tau_hat + d_t * tau_step;
+            end
+        end
+    end
+    if r_max > 1 && r_max < size(A_coarse, 1)
+        z_w  = log(A_coarse(r_max-1:r_max+1, c_max) + eps);
+        h_ww = z_w(3) - 2*z_w(2) + z_w(1);
+        if h_ww < 0
+            d_w = -0.5 * (z_w(3) - z_w(1)) / h_ww;
+            if abs(d_w) <= 1
+                D_omega_hat = D_omega_hat + d_w * D_omega_step;
+            end
+        end
+    end 
+    end
 end
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -1071,8 +1187,8 @@ for m = 1:M
     x_int = x_int + w_m;
 
     % MLE Estimation
-    [tau_hat_an,  D_omega_hat_an]  = run_mle(x_an, exponential,  n, Tg, omega_0, g);
-    [tau_hat_int, D_omega_hat_int] = run_mle(x_int, exponential , n, Tg, omega_0, g);
+    [tau_hat_an,  D_omega_hat_an]  = run_mle(x_an, exponential,  n, N_fft, Tg, omega_0, g, guard_bins_chosen);
+    [tau_hat_int, D_omega_hat_int] = run_mle(x_int, exponential , n, N_fft, Tg, omega_0, g, guard_bins_chosen);
 
     err_tau_an(m) = tau_hat_an - tau_m;
     err_D_omega_an(m) = D_omega_hat_an - D_omega_m;
@@ -1087,6 +1203,54 @@ MSE_D_omega_int = mean(err_D_omega_int.^2);
 
 end
 
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Local Function MSE Estimator (Up-Down Chirp) %%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+
+function [MSE_tau_an, MSE_D_omega_an, MSE_tau_int, MSE_D_omega_int] = run_mse_up_down(M, N, Tg, n, a_half, SNR_dB, rho, omega_0, g_up, K, exp_up, exp_down, guard_bins)
+
+g_down = -g_up;
+
+err_tau_an      = zeros(M, 1);
+err_D_omega_an  = zeros(M, 1);
+err_tau_int     = zeros(M, 1);
+err_D_omega_int = zeros(M, 1);
+
+for m = 1:M
+
+    % For every realization I evaluate the new parameters
+    tau_m     = N/2 - 2 + 4 * rand(1);
+    D_omega_m = -pi/64 + (pi/32) * rand(1);
+    phi_1_m     = 2 * pi * rand(1);
+    phi_2_m     = 2 * pi * rand(1);
+
+    w_m = noise_generate(a, SNR_dB, rho, N);
+
+    [x_an_up, x_int_up] = chirp_generate(tau_m, n, a_half, Tg, omega_0, D_omega_m, g_up, phi_1_m, K, N);
+    [x_an_down, x_int_down] = chirp_generate(tau_m, n, a_half, Tg, omega_0, D_omega_m, g_down, phi_2_m, K, N);
+
+    x_an_up = x_an_up + w_m(1:N);
+    x_int_up = x_int_up + w_m(1:N);
+    x_an_down = x_an_down + w_m(N+1:2*N);
+    x_int_down = x_int_down + w_m(N+1:2*N);
+
+    % MLE Estimation
+    [tau_hat_an, D_omega_hat_an] = run_mle_up_down(x_an_up, x_an_down, exp_up, exp_down, tau_grid, N_fft, guard_bins);
+    [tau_hat_int, D_omega_hat_int] = run_mle_up_down(x_int_up, x_int_down, exp_up, exp_down, tau_grid, N_fft, guard_bins);
+
+    err_tau_an(m) = tau_hat_an - tau_m;
+    err_D_omega_an(m) = D_omega_hat_an - D_omega_m;
+    err_tau_int(m) = tau_hat_int - tau_m;
+    err_D_omega_int(m) = D_omega_hat_int - D_omega_m;
+end
+
+MSE_tau_an = mean(err_tau_an.^2);
+MSE_D_omega_an = mean(err_D_omega_an.^2);
+MSE_tau_int = mean(err_tau_int.^2);
+MSE_D_omega_int = mean(err_D_omega_int.^2);  
+
+end
 
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -1109,12 +1273,15 @@ CRB_D_omega_joint = (J_tt / det_J) / (snr_lin * Ev);
 
 end
 
+
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 %% Local Function CRB Estimator (Up-Down Chirp)%%
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 
-function [CRB_tau_single, CRB_D_omega_single, CRB_tau_joint, CRB_D_omega_joint] = run_crb_up_down(Tg, g_up, g_down, snr_lin, Ev)
+function [CRB_tau_single, CRB_D_omega_single, CRB_tau_joint, CRB_D_omega_joint] = run_crb_up_down(Tg, g_up, snr_lin, Ev)
+
+g_down = -g_up;
 
 J_tt = (1 / (2 * Tg^2)) + 2 * (g_up^2) * (Tg^2) + (1 / (2 * Tg^2)) + 2 * (g_down^2) * (Tg^2);
 J_ww = (Tg^2) / 2 + (Tg^2) / 2;
@@ -1128,3 +1295,7 @@ CRB_tau_joint  = (J_ww / det_J) / (snr_lin * Ev);
 CRB_D_omega_joint = (J_tt / det_J) / (snr_lin * Ev);
 
 end
+
+
+
+
