@@ -1,0 +1,21 @@
+{
+    "rngSeed": 42,
+    "correlatedNoise":{
+        "rhoValues": [0, 0.5, 0.9, 0.99],
+        "N0Values": [0, 5, 10, 20, 50, 100, 200],
+        "NValues": [20, 40, 60, 80, 100, 120, 140, 160, 180, 200],
+        "sigma2w": 1,
+        "epsilon": 1e-4,
+        "MonteCarloSim": 20000
+    },
+    "truncatedFilter":{
+        "BValues" : [pi/8, pi/2, 0.9*pi],
+        "KValues" : [5, 10, 20, 50],
+        "sigma2s" : 1,        
+        "N" : 512,
+        "L" : 500      % Variance Reduction (periodogram averaging)
+    }
+
+
+
+}
